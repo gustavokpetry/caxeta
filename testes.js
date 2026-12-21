@@ -1,0 +1,325 @@
+// testes.js — testes do motor. Abra testes.html no navegador para rodar.
+import {
+  criarBaralho,
+  criarRng,
+  ehTrinca,
+  ehSequencia,
+  ehJogo,
+  encontrarBatida,
+  batidaFurando,
+  Partida,
+} from './engine.js';
+import { avaliarMao, organizarMao, criarBot } from './bots.js';
+
+// Cartas por texto: "7C" = 7 de copas, "AE" = Ás de espadas, "10O", "KP", "X" = coringa.
+// Naipes: P paus, C copas, E espadas, O ouros.
+let proximoId = 1000;
+function c(texto) {
+  if (texto === 'X') return { id: proximoId++, valor: 0, naipe: null, coringa: true };
+  const naipe = texto.slice(-1);
+  const v = texto.slice(0, -1);
+  const valor = { A: 1, J: 11, Q: 12, K: 13 }[v] || Number(v);
+  return { id: proximoId++, valor, naipe, coringa: false };
+}
+const cs = (texto) => texto.trim().split(/\s+/).map(c);
+
+export async function rodarTestes(relatar) {
+  let total = 0;
+  let falhas = 0;
+  const checar = (grupo, nome, ok, detalhe = '') => {
+    total++;
+    if (!ok) falhas++;
+    relatar({ grupo, nome, ok: !!ok, detalhe });
+  };
+
+  // --- Baralho -------------------------------------------------------------
+  const baralho = criarBaralho();
+  checar('Baralho', '108 cartas', baralho.length === 108, `${baralho.length}`);
+  checar('Baralho', '4 coringas', baralho.filter((x) => x.coringa).length === 4);
+  checar('Baralho', 'ids únicos', new Set(baralho.map((x) => x.id)).size === 108);
+  const seteCopas = baralho.filter((x) => x.valor === 7 && x.naipe === 'C').length;
+  checar('Baralho', '2 cópias de cada carta (7♥)', seteCopas === 2);
+
+  // --- Trincas -------------------------------------------------------------
+  const trincas = [
+    ['7C 7E 7O', true, 'trinca simples'],
+    ['7C 7E 7O 7P', true, 'trinca de 4'],
+    ['7C 7C 7E', false, 'naipe repetido'],
+    ['7C 7E X', true, 'com 1 coringa'],
+    ['7C 7E 7O X', true, '4 cartas com coringa'],
+    ['7C X X', false, '2 coringas'],
+    ['7C 7E 7O 7P X', false, '5 cartas'],
+    ['7C 7E 8O', false, 'valores diferentes'],
+    ['7C 7E', false, 'só 2 cartas'],
+  ];
+  for (const [t, esperado, nome] of trincas) {
+    checar('Trinca', `${nome}: ${t}`, ehTrinca(cs(t)) === esperado);
+  }
+
+  // --- Sequências ----------------------------------------------------------
+  const sequencias = [
+    ['4C 5C 6C', true, 'simples'],
+    ['6C 4C 5C', true, 'fora de ordem'],
+    ['AC 2C 3C', true, 'Ás baixo'],
+    ['QC KC AC', true, 'Ás alto'],
+    ['KC AC 2C', false, 'não dá a volta'],
+    ['4C X 6C', true, 'coringa no meio'],
+    ['4C 5C X', true, 'coringa na ponta'],
+    ['X 2C 3C', true, 'coringa antes do 2 (vira Ás)'],
+    ['AC X 3C', true, 'A ? 3'],
+    ['KC X AC', true, 'K ? A (vira Q-K-A)'],
+    ['4C 5C 7C', false, 'buraco sem coringa'],
+    ['3C X 6C', false, 'dois buracos, um coringa'],
+    ['4C X X', false, '2 coringas'],
+    ['4C 5O 6C', false, 'naipes misturados'],
+    ['4C 4C 5C', false, 'carta repetida'],
+    ['5C 6C 7C 8C 9C 10C', true, 'sequência de 6'],
+    ['AC 2C 3C 4C 5C 6C 7C 8C 9C 10C JC QC KC', true, 'A até K'],
+    ['4C 5C', false, 'só 2 cartas'],
+  ];
+  for (const [t, esperado, nome] of sequencias) {
+    checar('Sequência', `${nome}: ${t}`, ehSequencia(cs(t)) === esperado);
+  }
+  checar('Jogo', 'trinca é jogo', ehJogo(cs('9P 9C 9O')));
+  checar('Jogo', 'sequência é jogo', ehJogo(cs('9P 10P JP')));
+  checar('Jogo', 'lixo não é jogo', !ehJogo(cs('9P 10C JP')));
+
+  // --- Batida (10 cartas: 9 em jogos + 1 descarte) -------------------------
+  const batidas = [
+    ['7C 7E 7O  4O 5O 6O  9P 10P JP  KC', true, '3 jogos + sobra'],
+    ['4O 5O 6O 7O  9P 10P JP QP KP  2C', true, 'seq de 4 + seq de 5 + sobra'],
+    ['7C 7E X  4O 5O X  9P 10P JP  KC', true, 'coringas em jogos diferentes'],
+    ['7C X X  4O 5O 6O  9P 10P JP  KC', false, '2 coringas no mesmo jogo'],
+    ['7C 7E 7O  4O 5O 6O  9P 10P  KC 2E', false, 'falta uma carta'],
+    ['7C 7C 7E  4O 5O 6O  9P 10P JP  KC', false, 'trinca com naipe repetido'],
+    ['3C 4C 5C 6C 7C 8C 9C 10C JC  2P', true, 'uma sequência de 9'],
+  ];
+  for (const [t, esperado, nome] of batidas) {
+    const r = encontrarBatida(cs(t));
+    let ok = !!r === esperado;
+    if (r) ok = ok && r.jogos.flat().length === 9 && r.jogos.every(ehJogo);
+    checar('Batida', nome, ok);
+  }
+  checar('Batida', 'só aceita 10 cartas', encontrarBatida(cs('7C 7E 7O')) === null);
+
+  // --- Furar a vez -----------------------------------------------------------
+  const mao9 = cs('7C 7E  4O 5O 6O  9P 10P JP  KC');
+  checar('Furar', 'carta que completa (7♦) permite furar', !!batidaFurando(mao9, c('7O')));
+  checar('Furar', 'coringa completa', !!batidaFurando(mao9, c('X')));
+  checar('Furar', 'carta inútil (8♦) não permite', !batidaFurando(mao9, c('8O')));
+  checar('Furar', '7♥ repetido não completa a trinca', !batidaFurando(mao9, c('7C')));
+  const pronta = cs('7C 7E 7O  8C 8E 8O  9C 9E 9O');
+  checar(
+    'Furar',
+    'mão já pronta não fura com carta que não entra em jogo',
+    !batidaFurando(pronta, c('2P'))
+  );
+  const r7 = batidaFurando(mao9, c('7O'));
+  checar(
+    'Furar',
+    'a carta pega entra nos jogos',
+    r7 && r7.jogos.flat().some((x) => x.valor === 7 && x.naipe === 'O')
+  );
+
+  // --- Fluxo: pontuação -----------------------------------------------------
+  {
+    let viuDecisaoAlheia = false;
+    const correr = {
+      decidirJogarOuCorrer(v) {
+        if (v.jogadores.some((p) => p.decisao !== null)) viuDecisaoAlheia = true;
+        return 'correr';
+      },
+    };
+    const partida = new Partida({
+      jogadores: [0, 1, 2].map((i) => ({ nome: `J${i}`, agente: correr })),
+      rng: criarRng(1),
+    });
+    const vencedores = await partida.jogar();
+    checar('Pontuação', 'todos correm sempre: 10 rodadas', partida.rodada === 10, `${partida.rodada}`);
+    checar('Pontuação', 'todos zeram juntos: empate entre os 3', vencedores.length === 3);
+    checar('Pontuação', 'decisão é simultânea (ninguém vê a dos outros)', !viuDecisaoAlheia);
+  }
+  {
+    const partida = new Partida({
+      jogadores: [
+        { nome: 'Joga', agente: { decidirJogarOuCorrer: () => 'jogar' } },
+        { nome: 'Corre1', agente: { decidirJogarOuCorrer: () => 'correr' } },
+        { nome: 'Corre2', agente: { decidirJogarOuCorrer: () => 'correr' } },
+      ],
+      rng: criarRng(2),
+    });
+    const vencedores = await partida.jogar();
+    checar('Pontuação', 'só um joga: ele vence sem perder pontos', vencedores[0] === 0 && partida.jogadores[0].pontos === 10);
+    checar('Pontuação', 'quem corre perde 1 por rodada', partida.jogadores[1].pontos === 0);
+  }
+
+  // --- Monte acaba e o lixo vira monte ----------------------------------------
+  {
+    // Ninguém bate: compra do monte e descarta a carta comprada, até o monte acabar.
+    const enrolador = {
+      decidirJogarOuCorrer: () => 'jogar',
+      escolherCompra: () => 'monte',
+      escolherDescarte: (v) => ({ tipo: 'descartar', cartaId: v.mao[v.mao.length - 1].id }),
+      quererFurar: () => false,
+    };
+    let topoAntes = null;
+    let info = null;
+    const partida = new Partida({
+      jogadores: [0, 1].map((i) => ({ nome: `J${i}`, agente: enrolador })),
+      rng: criarRng(3),
+      opcoes: { janelaFurarMs: 0 },
+      aoEvento: (e, pt) => {
+        if (e.tipo === 'descarte') topoAntes = pt.lixo[pt.lixo.length - 1];
+        if (e.tipo === 'monteReembaralhado') {
+          info = { lixo: pt.lixo.slice(), monte: pt.monte.length };
+          throw new Error('PARAR');
+        }
+      },
+    });
+    try { await partida.jogar(); } catch (err) { if (err.message !== 'PARAR') throw err; }
+    checar('Monte', 'lixo é reembaralhado quando o monte acaba', !!info);
+    checar('Monte', 'a carta do topo do lixo fica no lixo', info && info.lixo.length === 1 && info.lixo[0] === topoAntes);
+    checar('Monte', 'o resto do lixo vira o novo monte', info && info.monte === 108 - 18 - 1, info ? `${info.monte} cartas` : '');
+  }
+
+  // --- Avaliação de mão (bots) ---------------------------------------------
+  checar('Avaliação', 'mão pronta: faltam 0', avaliarMao(cs('7C 7E 7O  4O 5O 6O  9P 10P JP')).faltam === 0);
+  checar('Avaliação', '3 pares + 3 soltas: faltam 3', avaliarMao(cs('7C 7E  4O 5O  9P 10P  KC 2E QO')).faltam === 3);
+  checar('Avaliação', '1 jogo + 3 pares: faltam 2', avaliarMao(cs('7C 7E 7O  4O 5O  9P 10P  KC KE')).faltam === 2);
+  checar('Avaliação', 'coringa conta como curinga', avaliarMao(cs('7C 7E X  4O 5O 6O  9P 10P JP')).faltam === 0);
+  {
+    const mao = cs('KC 2E 7C 4O 9P 7E 5O 10P X QO');
+    const org = organizarMao(mao);
+    checar('Avaliação', 'Organizar mantém as mesmas cartas', org.length === 10 && mao.every((x) => org.includes(x)));
+  }
+
+  // --- Bots jogando partidas inteiras -------------------------------------
+  {
+    let erros = 0;
+    let rodadas = 0;
+    for (let s = 0; s < 6; s++) {
+      const rng = criarRng(700 + s);
+      const niveis = [1, 2, 3, 1, 2, 3].slice(0, 2 + (s % 4));
+      try {
+        const partida = new Partida({
+          jogadores: niveis.map((n, i) => ({ nome: `B${i}`, agente: criarBot(n, { rng, escalaTempo: 0, escalaReacao: 0.01 }) })),
+          rng,
+          opcoes: { janelaFurarMs: 30 },
+        });
+        await partida.jogar();
+        rodadas += partida.rodada;
+      } catch (err) {
+        erros++;
+      }
+    }
+    checar('Bots', '6 partidas só de bots (fácil, médio e difícil) terminam', erros === 0, `${rodadas} rodadas`);
+  }
+
+  // --- Simulação de partidas completas ------------------------------------
+  const resumo = await simular(25);
+  checar('Simulação', `${resumo.partidas} partidas terminaram`, resumo.erros.length === 0, resumo.erros.slice(0, 3).join(' | '));
+  checar('Simulação', 'nenhuma carta some ou duplica (108 sempre)', resumo.cartasOk);
+  checar('Simulação', 'toda batida tem 9 cartas em jogos válidos', resumo.batidasOk, `${resumo.batidas} batidas`);
+  checar('Simulação', 'furar a vez acontece e usa a carta pega', resumo.furos > 0 && resumo.furosOk, `${resumo.furos} furos`);
+  checar('Simulação', 'pontuação confere em todas as rodadas', resumo.pontosOk);
+
+  return { total, falhas };
+}
+
+// Agente de teste: guarda cartas que se conectam com outras e descarta a mais solta.
+function agenteDeTeste(rng) {
+  const ligacoes = (carta, mao) => {
+    if (carta.coringa) return 99;
+    let n = 0;
+    for (const o of mao) {
+      if (o === carta || o.coringa) continue;
+      if (o.valor === carta.valor && o.naipe !== carta.naipe) n += 2;
+      if (o.naipe === carta.naipe && Math.abs(o.valor - carta.valor) <= 2 && o.valor !== carta.valor) n += 2;
+    }
+    return n + rng();
+  };
+  return {
+    decidirJogarOuCorrer: () => (rng() < 0.85 ? 'jogar' : 'correr'),
+    escolherCompra(v) {
+      if (v.lixoTopo && batidaFurando(v.mao, v.lixoTopo)) return 'lixo';
+      if (v.lixoTopo && ligacoes(v.lixoTopo, v.mao) >= 4 && rng() < 0.3) return 'lixo';
+      return 'monte';
+    },
+    escolherDescarte(v) {
+      if (v.batida) return { tipo: 'bater' };
+      let pior = v.mao[0];
+      let menor = Infinity;
+      for (const carta of v.mao) {
+        const l = ligacoes(carta, v.mao);
+        if (l < menor) {
+          menor = l;
+          pior = carta;
+        }
+      }
+      return { tipo: 'descartar', cartaId: pior.id };
+    },
+    quererFurar: () => rng() < 0.7,
+  };
+}
+
+async function simular(qtd) {
+  const resumo = {
+    partidas: 0,
+    erros: [],
+    cartasOk: true,
+    batidas: 0,
+    batidasOk: true,
+    furos: 0,
+    furosOk: true,
+    reembaralhos: 0,
+    pontosOk: true,
+  };
+  for (let s = 0; s < qtd; s++) {
+    const rng = criarRng(100 + s);
+    const n = 2 + (s % 5); // 2 a 6 jogadores
+    let turnos = 0;
+    let pontosAntes = null;
+    const aoEvento = (e, partida) => {
+      const emMaos = partida.jogadores.reduce((soma, p) => soma + p.mao.length, 0);
+      const todas = [...partida.monte, ...partida.lixo, ...partida.jogadores.flatMap((p) => p.mao)];
+      if (partida.fase !== 'inicio' && (emMaos + partida.monte.length + partida.lixo.length !== 108 || new Set(todas.map((x) => x.id)).size !== 108)) {
+        resumo.cartasOk = false;
+      }
+      if (e.tipo === 'rodadaInicio') {
+        turnos = 0;
+        pontosAntes = partida.jogadores.map((p) => p.pontos);
+      }
+      if (e.tipo === 'vez' && ++turnos > 3000) throw new Error('rodada longa demais');
+      if (e.tipo === 'monteReembaralhado') resumo.reembaralhos++;
+      if (e.tipo === 'bateu') {
+        resumo.batidas++;
+        const cartas = e.jogos.flat();
+        if (cartas.length !== 9 || !e.jogos.every(ehJogo)) resumo.batidasOk = false;
+        if (e.furou) {
+          resumo.furos++;
+          if (!cartas.includes(e.carta)) resumo.furosOk = false;
+        }
+      }
+      if (e.tipo === 'rodadaFim') {
+        for (const p of partida.jogadores) {
+          const perda = e.perdas[p.indice] ?? 0;
+          if (pontosAntes[p.indice] - perda !== p.pontos) resumo.pontosOk = false;
+        }
+      }
+    };
+    try {
+      const partida = new Partida({
+        jogadores: Array.from({ length: n }, (_, i) => ({ nome: `B${i}`, agente: agenteDeTeste(rng) })),
+        rng,
+        opcoes: { janelaFurarMs: 0 },
+        aoEvento,
+      });
+      const v = await partida.jogar();
+      if (!v || v.length === 0) throw new Error('partida sem vencedor');
+      resumo.partidas++;
+    } catch (err) {
+      resumo.erros.push(`semente ${100 + s}: ${err.message}`);
+    }
+  }
+  return resumo;
+}

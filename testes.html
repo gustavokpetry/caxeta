@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cacheta — testes do motor</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #10261b; color: #eef; }
+    h1 { font-size: 1.3rem; margin: 0 0 8px; }
+    #resumo { font-size: 1.1rem; font-weight: bold; padding: 10px; border-radius: 8px; margin-bottom: 12px; background: #333; }
+    #resumo.ok { background: #1d6b35; }
+    #resumo.falha { background: #8b1e1e; }
+    h2 { font-size: 1rem; margin: 16px 0 4px; color: #ffd76a; }
+    .item { padding: 4px 0; border-bottom: 1px solid #ffffff14; font-size: 0.9rem; }
+    .detalhe { color: #9ab; font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <h1>Cacheta — testes do motor</h1>
+  <div id="resumo">Rodando… (pode levar alguns segundos)</div>
+  <div id="lista"></div>
+  <script type="module">
+    import { rodarTestes } from './testes.js';
+    const lista = document.getElementById('lista');
+    const resumo = document.getElementById('resumo');
+    let grupoAtual = null;
+    try {
+      const { total, falhas } = await rodarTestes(({ grupo, nome, ok, detalhe }) => {
+        if (grupo !== grupoAtual) {
+          grupoAtual = grupo;
+          const h = document.createElement('h2');
+          h.textContent = grupo;
+          lista.appendChild(h);
+        }
+        const div = document.createElement('div');
+        div.className = 'item';
+        div.textContent = `${ok ? '✅' : '❌'} ${nome}`;
+        if (detalhe) {
+          const d = document.createElement('div');
+          d.className = 'detalhe';
+          d.textContent = detalhe;
+          div.appendChild(d);
+        }
+        lista.appendChild(div);
+      });
+      resumo.textContent = falhas === 0
+        ? `Tudo certo: ${total} testes passaram`
+        : `${falhas} de ${total} testes falharam`;
+      resumo.className = falhas === 0 ? 'ok' : 'falha';
+    } catch (err) {
+      resumo.textContent = 'Erro ao rodar: ' + err.message;
+      resumo.className = 'falha';
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,52 @@
+// sw.js — service worker: guarda o jogo no aparelho para funcionar offline.
+// A CADA ATUALIZAÇÃO do jogo, aumente o número da versão (v1 -> v2 -> v3...).
+const VERSAO = 'cacheta-v1';
+
+const ARQUIVOS = [
+  './',
+  './index.html',
+  './style.css',
+  './engine.js',
+  './bots.js',
+  './ui.js',
+  './main.js',
+  './manifest.json',
+  './icon-192.png',
+  './icon-512.png',
+];
+
+self.addEventListener('install', (evento) => {
+  evento.waitUntil(
+    caches.open(VERSAO).then((cache) => cache.addAll(ARQUIVOS)).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (evento) => {
+  evento.waitUntil(
+    caches
+      .keys()
+      .then((nomes) => Promise.all(nomes.filter((n) => n !== VERSAO).map((n) => caches.delete(n))))
+      .then(() => self.clients.claim())
+  );
+});
+
+// Primeiro o cache (rápido e offline); se não tiver, busca na rede e guarda.
+self.addEventListener('fetch', (evento) => {
+  const req = evento.request;
+  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  evento.respondWith(
+    caches.match(req, { ignoreSearch: true }).then(
+      (salvo) =>
+        salvo ||
+        fetch(req)
+          .then((resp) => {
+            if (resp.ok) {
+              const copia = resp.clone();
+              caches.open(VERSAO).then((cache) => cache.put(req, copia));
+            }
+            return resp;
+          })
+          .catch(() => (req.mode === 'navigate' ? caches.match('./index.html') : Response.error()))
+    )
+  );
+});
