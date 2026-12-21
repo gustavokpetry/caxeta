@@ -21,8 +21,8 @@ export function nomeCarta(c) {
   return (NOME_VALOR[c.valor] || String(c.valor)) + SIMBOLO_NAIPE[c.naipe];
 }
 
-// 2 baralhos: 104 cartas normais + 4 coringas = 108. Cada carta tem um id único.
-export function criarBaralho() {
+// 2 baralhos: 104 cartas normais + 4 coringas = 108 (ou 104 sem coringas).
+export function criarBaralho(comCoringas = true) {
   const cartas = [];
   let id = 0;
   for (let b = 0; b < 2; b++) {
@@ -31,7 +31,7 @@ export function criarBaralho() {
         cartas.push(Object.freeze({ id: id++, valor, naipe, coringa: false }));
       }
     }
-    for (let k = 0; k < 2; k++) {
+    for (let k = 0; k < (comCoringas ? 2 : 0); k++) {
       cartas.push(Object.freeze({ id: id++, valor: 0, naipe: null, coringa: true }));
     }
   }
@@ -181,6 +181,7 @@ const OPCOES_PADRAO = {
   janelaFurarMs: 2500,
   perdaCorrer: 1,
   perdaPerder: 2,
+  coringas: true,
 };
 
 export class Partida {
@@ -284,7 +285,7 @@ export class Partida {
       p.mao = [];
       p.decisao = null;
     }
-    this.monte = embaralhar(criarBaralho(), this.rng);
+    this.monte = embaralhar(criarBaralho(this.opcoes.coringas), this.rng);
     this.lixo = [];
     this.vez = null;
 

@@ -39,6 +39,7 @@ export async function rodarTestes(relatar) {
   checar('Baralho', 'ids únicos', new Set(baralho.map((x) => x.id)).size === 108);
   const seteCopas = baralho.filter((x) => x.valor === 7 && x.naipe === 'C').length;
   checar('Baralho', '2 cópias de cada carta (7♥)', seteCopas === 2);
+  checar('Baralho', 'sem coringas: 104 cartas', criarBaralho(false).length === 104 && !criarBaralho(false).some((x) => x.coringa));
 
   // --- Trincas -------------------------------------------------------------
   const trincas = [
@@ -216,9 +217,9 @@ export async function rodarTestes(relatar) {
   }
 
   // --- Simulação de partidas completas ------------------------------------
-  const resumo = await simular(25);
+  const resumo = await simular(24);
   checar('Simulação', `${resumo.partidas} partidas terminaram`, resumo.erros.length === 0, resumo.erros.slice(0, 3).join(' | '));
-  checar('Simulação', 'nenhuma carta some ou duplica (108 sempre)', resumo.cartasOk);
+  checar('Simulação', 'nenhuma carta some ou duplica (com e sem coringa)', resumo.cartasOk);
   checar('Simulação', 'toda batida tem 9 cartas em jogos válidos', resumo.batidasOk, `${resumo.batidas} batidas`);
   checar('Simulação', 'furar a vez acontece e usa a carta pega', resumo.furos > 0 && resumo.furosOk, `${resumo.furos} furos`);
   checar('Simulação', 'pontuação confere em todas as rodadas', resumo.pontosOk);
@@ -282,7 +283,8 @@ async function simular(qtd) {
     const aoEvento = (e, partida) => {
       const emMaos = partida.jogadores.reduce((soma, p) => soma + p.mao.length, 0);
       const todas = [...partida.monte, ...partida.lixo, ...partida.jogadores.flatMap((p) => p.mao)];
-      if (partida.fase !== 'inicio' && (emMaos + partida.monte.length + partida.lixo.length !== 108 || new Set(todas.map((x) => x.id)).size !== 108)) {
+      const total = partida.opcoes.coringas ? 108 : 104;
+      if (partida.fase !== 'inicio' && (emMaos + partida.monte.length + partida.lixo.length !== total || new Set(todas.map((x) => x.id)).size !== total)) {
         resumo.cartasOk = false;
       }
       if (e.tipo === 'rodadaInicio') {
@@ -311,7 +313,7 @@ async function simular(qtd) {
       const partida = new Partida({
         jogadores: Array.from({ length: n }, (_, i) => ({ nome: `B${i}`, agente: agenteDeTeste(rng) })),
         rng,
-        opcoes: { janelaFurarMs: 0 },
+        opcoes: { janelaFurarMs: 0, coringas: s % 3 !== 2 }, // 1 em cada 3 partidas sem coringa
         aoEvento,
       });
       const v = await partida.jogar();

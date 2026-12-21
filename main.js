@@ -1,12 +1,20 @@
 // main.js — inicialização: liga motor, bots e interface; salva configurações e estatísticas.
-import { Partida, embaralhar } from './engine.js';
+import { Partida } from './engine.js';
 import { criarBot } from './bots.js';
-import { UI, Cancelada, HumanoEliminado } from './ui.js';
+import { UI, Cancelada, FimDosHumanos } from './ui.js';
 
 const CHAVE_CONFIG = 'cacheta.config';
 const CHAVE_STATS = 'cacheta.stats';
-const NOMES = ['Ana', 'Beto', 'Carla', 'Dudu', 'Lia', 'Zeca', 'Rita', 'Tião', 'Nina', 'Juca', 'Bia', 'Léo'];
-const CONFIG_PADRAO = { nBots: 3, mesmoNivel: true, nivelTodos: 2, niveis: [2, 2, 2, 2, 2], velocidade: 'normal' };
+const NOMES_BOTS = ['Bolsonaro', 'Lula', 'Neymar', 'Trump', 'Putin'];
+const CONFIG_PADRAO = {
+  humanos: ['Você'],
+  nBots: 3,
+  mesmoNivel: true,
+  nivelTodos: 2,
+  niveis: [2, 2, 2, 2, 2],
+  velocidade: 'normal',
+  coringas: true,
+};
 const STATS_PADRAO = {
   partidas: 0,
   vitorias: 0,
@@ -38,9 +46,12 @@ let idPartida = 0;
 
 function menu() {
   idPartida++;
+  const config = ler(CHAVE_CONFIG, CONFIG_PADRAO);
+  if (!Array.isArray(config.humanos) || !config.humanos.length) config.humanos = ['Você'];
   ui.mostrarMenu({
-    config: ler(CHAVE_CONFIG, CONFIG_PADRAO),
+    config,
     stats: ler(CHAVE_STATS, STATS_PADRAO),
+    nomesBots: NOMES_BOTS,
     aoJogar: (cfg) => {
       gravar(CHAVE_CONFIG, cfg);
       jogar(cfg);
@@ -50,26 +61,33 @@ function menu() {
 
 async function jogar(cfg) {
   const meuId = ++idPartida;
-  const niveis = Array.from({ length: cfg.nBots }, (_, i) => (cfg.mesmoNivel ? cfg.nivelTodos : cfg.niveis[i] || 2));
-  const nomes = embaralhar(NOMES).slice(0, cfg.nBots);
-  const escala = cfg.velocidade === 'rapida' ? 0.4 : 1;
+  const humanos = cfg.humanos.slice(0, 4).map((n, i) => String(n || '').trim() || `Jogador ${i + 1}`);
+  const nBots = Math.max(humanos.length === 1 ? 1 : 0, Math.min(6 - humanos.length, cfg.nBots));
+  const niveis = Array.from({ length: nBots }, (_, i) => (cfg.mesmoNivel ? cfg.nivelTodos : cfg.niveis[i] || 2));
+  const escala = cfg.velocidade === 'rapida' ? 0.5 : 1;
   const jogadores = [
-    { nome: 'Você', agente: ui.criarAgenteHumano() },
-    // A velocidade só muda o ritmo das jogadas; o tempo de reação para furar é sempre o mesmo.
-    ...niveis.map((n, i) => ({ nome: nomes[i], agente: criarBot(n, { escalaTempo: escala }) })),
+    ...humanos.map((nome, i) => ({ nome, agente: ui.criarAgenteHumano(i) })),
+    // A velocidade muda o ritmo das jogadas; o tempo de reação para furar é sempre o mesmo.
+    ...niveis.map((n, i) => ({ nome: NOMES_BOTS[i], agente: criarBot(n, { escalaTempo: escala }) })),
   ];
-  const partida = new Partida({ jogadores, aoEvento: (e, p) => ui.onEvento(e, p) });
-  ui.iniciarMesa(partida, { niveis: [null, ...niveis], escala, aoSair: menu });
+  const partida = new Partida({
+    jogadores,
+    opcoes: { coringas: cfg.coringas !== false },
+    aoEvento: (e, p) => ui.onEvento(e, p),
+  });
+  ui.iniciarMesa(partida, {
+    humanos: humanos.map((_, i) => i),
+    niveis: [...humanos.map(() => null), ...niveis],
+    escala,
+    aoSair: menu,
+  });
 
-  let resultado;
+  let vencedores = null;
   try {
-    const vencedores = await partida.jogar();
-    resultado = vencedores.includes(0) ? (vencedores.length === 1 ? 'vitoria' : 'empate') : 'derrota';
+    vencedores = await partida.jogar();
   } catch (err) {
     if (meuId !== idPartida || err instanceof Cancelada) return;
-    if (err instanceof HumanoEliminado) {
-      resultado = 'derrota';
-    } else {
+    if (!(err instanceof FimDosHumanos)) {
       console.error(err);
       alert('Erro inesperado: ' + err.message);
       menu();
@@ -78,19 +96,24 @@ async function jogar(cfg) {
   }
   if (meuId !== idPartida) return;
 
-  const stats = ler(CHAVE_STATS, STATS_PADRAO);
-  const nivelMax = Math.max(...niveis);
-  stats.porNivel[nivelMax] = stats.porNivel[nivelMax] || { p: 0, v: 0 };
-  stats.partidas++;
-  stats.porNivel[nivelMax].p++;
-  if (resultado === 'vitoria') {
-    stats.vitorias++;
-    stats.porNivel[nivelMax].v++;
+  // Estatísticas só contam partidas de uma pessoa contra bots.
+  let stats = null;
+  if (humanos.length === 1) {
+    stats = ler(CHAVE_STATS, STATS_PADRAO);
+    const nivelMax = Math.max(...niveis);
+    stats.porNivel[nivelMax] = stats.porNivel[nivelMax] || { p: 0, v: 0 };
+    stats.partidas++;
+    stats.porNivel[nivelMax].p++;
+    if (vencedores && vencedores.includes(0)) {
+      if (vencedores.length === 1) {
+        stats.vitorias++;
+        stats.porNivel[nivelMax].v++;
+      } else stats.empates++;
+    }
+    gravar(CHAVE_STATS, stats);
   }
-  if (resultado === 'empate') stats.empates++;
-  gravar(CHAVE_STATS, stats);
 
-  const escolha = await ui.mostrarFim({ resultado, partida, stats });
+  const escolha = await ui.mostrarFim({ partida, vencedores, stats });
   if (meuId !== idPartida) return;
   if (escolha === 'novamente') jogar(cfg);
   else menu();

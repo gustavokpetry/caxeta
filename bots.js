@@ -17,9 +17,9 @@ function contar(cartas) {
 }
 
 // Quantas cópias de uma carta ainda podem aparecer, sabendo só a própria mão.
-export function disponibilidadeBasica(mao) {
+export function disponibilidadeBasica(mao, comCoringas = true) {
   const naMao = contar(mao);
-  return (k) => Math.max(0, (k === 'X' ? 4 : 2) - (naMao.get(k) || 0));
+  return (k) => Math.max(0, (k === 'X' ? (comCoringas ? 4 : 0) : 2) - (naMao.get(k) || 0));
 }
 
 // Distância entre valores, com o Ás valendo 1 ou 14.
@@ -220,8 +220,8 @@ export function ordenarGrupo(cartas) {
 }
 
 // Ordem "organizada" da mão: jogos completos, depois parciais, depois soltas.
-export function organizarMao(mao) {
-  const a = avaliarMao(mao);
+export function organizarMao(mao, comCoringas = true) {
+  const a = avaliarMao(mao, disponibilidadeBasica(mao, comCoringas));
   const completos = a.grupos.filter((g) => g.completo);
   const parciais = a.grupos.filter((g) => !g.completo);
   const ordemNaipe = { P: 0, C: 1, E: 2, O: 3 };
@@ -237,8 +237,8 @@ export function organizarMao(mao) {
 }
 
 // Jogos completos da mão (para destacar na tela).
-export function jogosFormados(mao) {
-  return avaliarMao(mao).grupos.filter((g) => g.completo).map((g) => g.cartas);
+export function jogosFormados(mao, comCoringas = true) {
+  return avaliarMao(mao, disponibilidadeBasica(mao, comCoringas)).grupos.filter((g) => g.completo).map((g) => g.cartas);
 }
 
 // ---------------------------------------------------------------------------
@@ -257,6 +257,7 @@ class Bot {
     this.escalaTempo = escalaTempo;
     this.escalaReacao = escalaReacao;
     this.eu = null;
+    this.comCoringas = true;
     this.limparMemoria();
   }
 
@@ -307,7 +308,8 @@ class Bot {
   // está no lixo e o que os adversários pegaram e ainda não descartaram.
   disp(mao) {
     const base = contar(mao);
-    if (this.nivel < 3) return (k) => Math.max(0, (k === 'X' ? 4 : 2) - (base.get(k) || 0));
+    const totalX = this.comCoringas ? 4 : 0;
+    if (this.nivel < 3) return (k) => Math.max(0, (k === 'X' ? totalX : 2) - (base.get(k) || 0));
     const vistos = contar(this.mem.lixo);
     for (const [j, cartas] of this.mem.pegou) {
       if (j === this.eu) continue;
@@ -316,12 +318,17 @@ class Bot {
         vistos.set(k, (vistos.get(k) || 0) + 1);
       }
     }
-    return (k) => Math.max(0, (k === 'X' ? 4 : 2) - (base.get(k) || 0) - (vistos.get(k) || 0));
+    return (k) => Math.max(0, (k === 'X' ? totalX : 2) - (base.get(k) || 0) - (vistos.get(k) || 0));
   }
 
   // --- Jogar ou correr -------------------------------------------------------
+  lerOpcoes(v) {
+    this.comCoringas = !v.opcoes || v.opcoes.coringas !== false;
+  }
+
   async decidirJogarOuCorrer(v) {
-    await this.esperar(600, 1600);
+    this.lerOpcoes(v);
+    await this.esperar(900, 2200);
     const { faltam } = avaliarMao(v.mao, this.disp(v.mao));
     const eu = v.jogadores[v.eu];
 
@@ -358,7 +365,8 @@ class Bot {
 
   // --- Comprar ----------------------------------------------------------------
   async escolherCompra(v) {
-    await this.esperar(500, 1100);
+    this.lerOpcoes(v);
+    await this.esperar(1000, 1800);
     const topo = v.lixoTopo;
     if (!topo) return 'monte';
     if (batidaFurando(v.mao, topo)) return 'lixo';
@@ -380,7 +388,8 @@ class Bot {
 
   // --- Descartar ou bater -------------------------------------------------------
   async escolherDescarte(v) {
-    await this.esperar(500, 1100);
+    this.lerOpcoes(v);
+    await this.esperar(900, 1700);
     if (v.batida) return { tipo: 'bater' };
     const mao = v.mao;
     if (this.nivel === 1) return { tipo: 'descartar', cartaId: this.descarteFacil(mao).id };
@@ -455,7 +464,8 @@ class Bot {
         )
     );
     if (soltas.length) return soltas[Math.floor(this.rng() * soltas.length)];
-    const notas = naturais.map((c) => ({ c, nota: avaliarMao(mao.filter((x) => x !== c)).mantidas }));
+    const disp = this.disp(mao);
+    const notas = naturais.map((c) => ({ c, nota: avaliarMao(mao.filter((x) => x !== c), disp).mantidas }));
     notas.sort((a, b) => b.nota - a.nota);
     const top = notas.slice(0, 3);
     return (top[Math.floor(this.rng() * top.length)] || { c: mao[0] }).c;
