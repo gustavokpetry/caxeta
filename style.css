@@ -8,6 +8,7 @@
 
 :root {
   --cw-base: 64px;
+  --cw: var(--cw-base);
   --ouro: #ffd54f;
   --vermelho: #e53935;
   --texto: #f1f5f2;
@@ -80,7 +81,6 @@ h1, h2, h3 { margin: 0; }
 
 /* ---------- Cartas ---------- */
 .carta {
-  --cw: var(--cw-base);
   position: relative;
   flex: 0 0 auto;
   width: var(--cw);
@@ -252,10 +252,10 @@ h1, h2, h3 { margin: 0; }
 }
 .assento.fora { opacity: 0.28; }
 .leque {
-  --cw: calc(var(--cw-base) * 0.42);
+  --cw: calc(var(--cw-base) * 0.55);
   position: relative;
-  width: calc(var(--cw-base) * 1.2);
-  height: calc(var(--cw-base) * 0.42 * 1.42 + 6px);
+  width: calc(var(--cw-base) * 1.5);
+  height: calc(var(--cw-base) * 0.55 * 1.42 + 6px);
 }
 .leque .carta {
   position: absolute;
@@ -567,3 +567,128 @@ h1, h2, h3 { margin: 0; }
 @keyframes esvaziar { from { width: 100%; } to { width: 0; } }
 @keyframes surgir { from { transform: scale(0.85); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 @keyframes aparecer { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---------- Extras do menu ---------- */
+.menu-conteudo > .segmentos { flex: 0 0 auto; }
+.info-bots { font-weight: 700; padding: 0.3em 0; }
+.linha-placar .lapis { font-size: 0.7em; color: #6b6b6b; margin-left: 0.2em; }
+.carta.apagada { opacity: 0.38; filter: grayscale(0.5); }
+
+/* ---------- Copas ---------- */
+.vaza-area {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: calc(var(--cw-base) * 3.4);
+  height: calc(var(--cw-base) * 3.3);
+  border-radius: 50%;
+  border: 2px dashed transparent;
+  transition: border-color 0.2s, background 0.2s;
+  z-index: 1;
+}
+.vaza-area.destino { border-color: rgba(255, 255, 255, 0.22); }
+.vaza-area.alvo { border-color: var(--ouro); background: rgba(255, 213, 79, 0.1); }
+.vaza-area .carta { position: absolute; --cw: calc(var(--cw-base) * 0.9); }
+
+/* ---------- Canastra ---------- */
+.mesa.linha { display: flex; flex-direction: column; }
+.mesa.linha .feltro { border-radius: 7% / 9%; inset: 1% 1% 0; }
+.mesa.linha #assentos {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: space-around;
+  align-items: flex-start;
+  padding: 0.5em 3em 0;
+}
+.mesa.linha .assento { position: relative; transform: none; }
+.assento.parceiro .placa { box-shadow: 0 0 0 2px #64b5f6; }
+.canastra-mesa {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4em;
+  padding: 0.3em 1.4em 0.5em;
+}
+.jogos {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  justify-content: center;
+  gap: 0.5em 0.8em;
+  overflow-y: auto;
+  padding: 0.5em 0.2em;
+}
+.jogos.nossos { align-content: flex-end; }
+.jogo-mesa {
+  --cw: calc(var(--cw-base) * 0.46);
+  position: relative;
+  display: flex;
+  padding: 3px;
+  border-radius: 7px;
+  transition: background 0.15s;
+}
+.jogo-mesa .carta + .carta { margin-left: calc(var(--cw) * -0.6); }
+.jogo-mesa.limpa { box-shadow: 0 0 0 2px var(--ouro); }
+.jogo-mesa.suja { box-shadow: 0 0 0 2px #b0bec5; }
+.jogo-mesa .selo {
+  position: absolute;
+  top: -0.7em;
+  right: -0.5em;
+  font-size: 0.68em;
+  font-weight: 800;
+  background: var(--ouro);
+  color: #222;
+  border-radius: 8px;
+  padding: 0 5px;
+}
+.jogo-mesa.suja .selo { background: #cfd8dc; }
+.jogo-mesa.clicavel { cursor: pointer; }
+.jogo-mesa.clicavel:hover { background: rgba(255, 255, 255, 0.08); }
+.jogo-mesa.alvo { outline: 2px dashed var(--ouro); outline-offset: 3px; background: rgba(255, 213, 79, 0.12); }
+.centro-canastra {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--cw-base) * 0.45);
+  padding: 0.2em 0 1.2em;
+}
+.centro-canastra .pilha { --cw: calc(var(--cw-base) * 0.8); }
+.mortos { --cw: calc(var(--cw-base) * 0.55); position: relative; width: calc(var(--cw) * 1.3); height: calc(var(--cw) * 1.42); }
+.mortos .carta { position: absolute; left: 0; top: 0; }
+.mortos .carta + .carta { left: calc(var(--cw) * 0.3); }
+.lixo-espalhado {
+  --cw: calc(var(--cw-base) * 0.8);
+  position: relative;
+  display: flex;
+  min-width: var(--cw);
+  padding: 4px;
+  border-radius: 8px;
+  outline: 2px dashed transparent;
+  outline-offset: 4px;
+  touch-action: none;
+}
+.lixo-espalhado .carta + .carta { margin-left: calc(var(--cw) * -0.72); }
+.lixo-espalhado .contador {
+  position: absolute;
+  bottom: -1.4em;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.8em;
+  opacity: 0.7;
+}
+.lixo-espalhado.ativa { cursor: pointer; }
+.lixo-espalhado.ativa .carta:last-of-type { animation: pulsar 1.3s infinite; }
+.lixo-espalhado.destino { outline-color: rgba(255, 255, 255, 0.3); }
+.lixo-espalhado.alvo { outline-color: var(--ouro); background: rgba(255, 213, 79, 0.12); }
+.resumo-canastra th, .resumo-canastra td { text-align: right; }
+.resumo-canastra th:first-child, .resumo-canastra td:first-child { text-align: left; }
+.resumo-canastra tr.total td { border-top: 2px solid rgba(255, 255, 255, 0.25); }
+.mesa.linha .leque { --cw: calc(var(--cw-base) * 0.36); width: calc(var(--cw-base) * 1.05); height: calc(var(--cw-base) * 0.36 * 1.42 + 6px); }
+.mesa.linha .placa { font-size: max(0.78em, calc(var(--cw-base) * 0.14)); }

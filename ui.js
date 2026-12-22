@@ -1,48 +1,19 @@
-// ui.js — mesa, animações e interação. Só mostra a mão do jogador humano que
-// está "olhando" a tela (viewer); a mão dos bots e dos outros humanos fica oculta.
-import { NOME_VALOR, SIMBOLO_NAIPE } from './engine.js';
-import { NOMES_NIVEL, organizarMao, jogosFormados, ordenarGrupo } from './bots.js';
+// ui.js — interface da Cacheta (estende a mesa comum).
+import { organizarMao, jogosFormados, ordenarGrupo } from './bots.js';
+import {
+  MesaBase,
+  htmlCarta,
+  htmlVerso,
+  esc,
+  esperar,
+  vibrar,
+  giro,
+  Cancelada,
+  FimDosHumanos,
+} from './comum.js';
 
-const esperar = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
-const esc = (t) => String(t).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
-const vibrar = (p) => {
-  try {
-    if (navigator.vibrate) navigator.vibrate(p);
-  } catch {
-    /* sem vibração */
-  }
-};
-// Rotação "aleatória" estável para cada carta no lixo.
-const giro = (id, max) => ((((id * 9301 + 49297) % 233280) / 233280) - 0.5) * 2 * max;
-
-export class Cancelada extends Error {
-  constructor() {
-    super('Partida cancelada');
-    this.name = 'Cancelada';
-  }
-}
-export class FimDosHumanos extends Error {
-  constructor() {
-    super('Todos os humanos foram eliminados');
-    this.name = 'FimDosHumanos';
-  }
-}
-
-export function htmlCarta(c, classes = '', estilo = '') {
-  const st = estilo ? ` style="${estilo}"` : '';
-  if (c.coringa) {
-    return `<div class="carta coringa ${classes}" data-id="${c.id}"${st}><span class="canto">★</span><span class="centro">★</span><span class="faixa">CORINGA</span></div>`;
-  }
-  const v = NOME_VALOR[c.valor] || c.valor;
-  const s = SIMBOLO_NAIPE[c.naipe];
-  const cor = c.naipe === 'C' || c.naipe === 'O' ? 'vermelha' : '';
-  return `<div class="carta ${cor} ${classes}" data-id="${c.id}"${st}><span class="canto">${v}<br>${s}</span><span class="centro">${s}</span><span class="canto inv">${v}<br>${s}</span></div>`;
-}
-export const htmlVerso = (classes = '', estilo = '') =>
-  `<div class="carta verso ${classes}"${estilo ? ` style="${estilo}"` : ''}></div>`;
-
-const REGRAS = `
-<h2>Regras</h2>
+export const REGRAS_CACHETA = `
+<h2>Cacheta</h2>
 <h3>Baralho</h3>
 <p>Dois baralhos misturados (cada carta existe em 2 cópias), com ou sem os 4 coringas.</p>
 <h3>Objetivo</h3>
@@ -73,254 +44,29 @@ const REGRAS = `
 <li><b>Organizar</b> junta os jogos (barra colorida embaixo) e os quase prontos.</li>
 </ul>`;
 
-export class UI {
-  constructor(raiz) {
-    this.raiz = raiz;
-    this.partida = null;
-    this.gesto = null;
-    this.reset();
-    this.ajustarTamanhos();
-    let pedido = 0;
-    window.addEventListener('resize', () => {
-      cancelAnimationFrame(pedido);
-      pedido = requestAnimationFrame(() => {
-        this.ajustarTamanhos();
-        if (this.partida && !this.gesto) this.render();
-      });
-    });
-    window.addEventListener('pointermove', (ev) => this.aoMover(ev));
-    window.addEventListener('pointerup', (ev) => this.aoSoltar(ev, false));
-    window.addEventListener('pointercancel', (ev) => this.aoSoltar(ev, true));
-  }
-
-  reset() {
-    this.modo = 'espera'; // espera | decisao | comprar | descartar
-    this.fila = [];
-    this.atual = null;
+export class UICacheta extends MesaBase {
+  iniciarMesa(partida, { humanos, niveis, escala, aoSair }) {
+    this.modo = 'espera';
     this.batida = null;
     this.ordens = new Map();
     this.selecionada = null;
     this.nova = null;
     this.insercao = null;
-    this.soltoEm = null;
     this.elSolto = null;
-    this.furando = new Set();
     this.arrastando = false;
     this.distribuindo = false;
     this.lixoVisivel = [];
-    this.historico = [];
-  }
-
-  $(s) {
-    return this.raiz.querySelector(s);
-  }
-
-  // Tamanho das cartas conforme a tela: celular em pé ou deitado, computador ou TV.
-  ajustarTamanhos() {
-    const W = window.innerWidth;
-    const H = window.innerHeight;
-    const paisagem = W > H;
-    const lateral = paisagem ? Math.min(420, Math.max(170, W * 0.2)) : 0;
-    const porLargura = (W - lateral - 48) / (paisagem ? 7.4 : 6.7);
-    const porAltura = H * (paisagem ? 0.15 : 0.105);
-    this.cwBase = Math.round(Math.max(36, Math.min(porLargura, porAltura, 140)));
-    document.documentElement.style.setProperty('--cw-base', this.cwBase + 'px');
-  }
-
-  // -------------------------------------------------------------------------
-  // Menu
-  // -------------------------------------------------------------------------
-  mostrarMenu({ config, stats, nomesBots, aoJogar }) {
-    this.partida = null;
-    this.reset();
-    const cfg = JSON.parse(JSON.stringify(config));
-    const seg = (grupo, valores, atual) =>
-      `<div class="segmentos" data-grupo="${grupo}">${valores
-        .map(([v, r]) => `<button data-v="${v}" class="${String(atual) === String(v) ? 'ativo' : ''}">${r}</button>`)
-        .join('')}</div>`;
-    const niveis = [
-      [1, 'Fácil'],
-      [2, 'Médio'],
-      [3, 'Difícil'],
-    ];
-    const pct = (v, p) => (p ? Math.round((100 * v) / p) + '%' : '–');
-    const limitar = () => {
-      const h = cfg.humanos.length;
-      const min = h === 1 ? 1 : 0;
-      cfg.nBots = Math.max(min, Math.min(6 - h, cfg.nBots));
-    };
-
-    const desenhar = () => {
-      limitar();
-      const h = cfg.humanos.length;
-      const minBots = h === 1 ? 1 : 0;
-      const maxBots = 6 - h;
-      const botsOpcoes = [];
-      for (let n = minBots; n <= maxBots; n++) botsOpcoes.push([n, n]);
-      const nomes = cfg.humanos
-        .map(
-          (n, i) =>
-            `<input class="campo" data-humano="${i}" maxlength="12" value="${esc(n)}" placeholder="Jogador ${i + 1}">`
-        )
-        .join('');
-      const listaNiveis =
-        cfg.nBots === 0
-          ? ''
-          : cfg.mesmoNivel
-            ? seg('nivelTodos', niveis, cfg.nivelTodos)
-            : Array.from(
-                { length: cfg.nBots },
-                (_, i) => `<div class="linha-bot"><span>${esc(nomesBots[i])}</span>${seg('nivel-' + i, niveis, cfg.niveis[i])}</div>`
-              ).join('');
-      const s1 = h === 1;
-      this.raiz.innerHTML = `
-      <div class="tela menu">
-        <div class="menu-conteudo">
-          <div class="logo">
-            <div class="logo-cartas">${htmlCarta({ id: -1, valor: 1, naipe: 'C' })}${htmlCarta({ id: -2, coringa: true })}${htmlCarta({ id: -3, valor: 13, naipe: 'E' })}</div>
-            <h1>Cacheta</h1>
-          </div>
-          <section class="cartao">
-            <h2>Pessoas</h2>
-            ${seg('humanos', [1, 2, 3, 4].map((n) => [n, n]), h)}
-            ${h > 1 ? `<div class="nomes">${nomes}</div>` : ''}
-            <h2>Bots</h2>
-            ${seg('nBots', botsOpcoes, cfg.nBots)}
-            ${cfg.nBots ? `<label class="linha-check"><input type="checkbox" id="mesmo" ${cfg.mesmoNivel ? 'checked' : ''}> Mesmo nível para todos</label>` : ''}
-            ${listaNiveis}
-            <h2>Coringas</h2>
-            ${seg('coringas', [['sim', 'Com'], ['nao', 'Sem']], cfg.coringas ? 'sim' : 'nao')}
-            <h2>Velocidade</h2>
-            ${seg('velocidade', [['normal', 'Normal'], ['rapida', 'Rápida']], cfg.velocidade)}
-          </section>
-          <button class="botao principal grande" id="jogar">Jogar</button>
-          <button class="botao" id="regras">Regras</button>
-          ${
-            s1
-              ? `<section class="cartao stats">
-            <h2>Estatísticas</h2>
-            <table class="tabela">
-              <tr><th></th><th>Partidas</th><th>Vitórias</th></tr>
-              <tr><td>Total</td><td>${stats.partidas}</td><td>${stats.vitorias} (${pct(stats.vitorias, stats.partidas)})</td></tr>
-              ${[1, 2, 3]
-                .map((n) => {
-                  const s = stats.porNivel[n] || { p: 0, v: 0 };
-                  return `<tr><td>${NOMES_NIVEL[n]}</td><td>${s.p}</td><td>${s.v} (${pct(s.v, s.p)})</td></tr>`;
-                })
-                .join('')}
-            </table>
-          </section>`
-              : ''
-          }
-        </div>
-        <div id="camada"></div>
-      </div>`;
-
-      this.raiz.querySelectorAll('.segmentos').forEach((el) => {
-        el.addEventListener('click', (ev) => {
-          const b = ev.target.closest('button');
-          if (!b) return;
-          const g = el.dataset.grupo;
-          const v = b.dataset.v;
-          if (g === 'velocidade') cfg.velocidade = v;
-          else if (g === 'coringas') cfg.coringas = v === 'sim';
-          else if (g === 'nBots') cfg.nBots = Number(v);
-          else if (g === 'nivelTodos') cfg.nivelTodos = Number(v);
-          else if (g.startsWith('nivel-')) cfg.niveis[Number(g.slice(6))] = Number(v);
-          else if (g === 'humanos') {
-            const n = Number(v);
-            if (n === 1) cfg.humanos = [cfg.humanos[0] || 'Você'];
-            else {
-              const lista = cfg.humanos.slice(0, n);
-              if (lista[0] === 'Você') lista[0] = 'Jogador 1';
-              while (lista.length < n) lista.push(`Jogador ${lista.length + 1}`);
-              cfg.humanos = lista;
-            }
-          }
-          desenhar();
-        });
-      });
-      this.raiz.querySelectorAll('[data-humano]').forEach((inp) => {
-        inp.addEventListener('input', () => {
-          cfg.humanos[Number(inp.dataset.humano)] = inp.value;
-        });
-      });
-      const mesmo = this.$('#mesmo');
-      if (mesmo) {
-        mesmo.addEventListener('change', (ev) => {
-          cfg.mesmoNivel = ev.target.checked;
-          desenhar();
-        });
-      }
-      this.$('#jogar').addEventListener('click', () => aoJogar(cfg));
-      this.$('#regras').addEventListener('click', () => this.mostrarRegras());
-    };
-    desenhar();
-  }
-
-  mostrarRegras() {
-    const camada = this.$('#camada');
-    camada.innerHTML = `<div class="modal"><div class="caixa regras">${REGRAS}<button class="botao principal" id="fechar-regras">Fechar</button></div></div>`;
-    camada.querySelector('#fechar-regras').addEventListener('click', () => (camada.innerHTML = ''));
-  }
-
-  // -------------------------------------------------------------------------
-  // Mesa
-  // -------------------------------------------------------------------------
-  iniciarMesa(partida, { humanos, niveis, escala, aoSair }) {
-    this.reset();
-    this.partida = partida;
-    this.humanos = humanos;
-    this.multi = humanos.length > 1;
-    this.viewer = humanos[0];
-    this.maoVisivel = !this.multi;
-    this.niveis = niveis;
-    this.escala = escala;
-    this.escalaAnim = Math.max(0.6, escala);
     this.comCoringas = partida.opcoes.coringas !== false;
     this.historico = partida.jogadores.map((p) => [p.pontos]);
-    this.raiz.innerHTML = `
-    <div class="tela jogo">
-      <div class="area" id="area">
-        <div class="cantos">
-          <button class="icone" id="sair" aria-label="Sair">✕</button>
-          <div class="cantos-dir">
-            <button class="icone so-retrato" id="abrir-placar" aria-label="Placar">📝</button>
-            <button class="icone" id="ver-regras" aria-label="Regras">?</button>
-          </div>
-        </div>
-        <div class="mesa" id="mesa">
-          <div class="feltro"></div>
-          <div id="assentos"></div>
-          <div class="pilhas" id="pilhas"></div>
-          <div id="painel" class="painel"></div>
-          <div id="toast" class="toast"></div>
-        </div>
-        <div class="zona-mao" id="zona-mao">
-          <div class="eu-nome" id="eu-nome"></div>
-          <div class="mao" id="mao"></div>
-          <div class="acoes" id="acoes"></div>
-        </div>
-      </div>
-      <aside class="placar" id="placar"></aside>
-      <div id="furar" class="furar"></div>
-      <div id="voo"></div>
-      <div id="capa"></div>
-      <div id="camada"></div>
-    </div>`;
-    this.$('#sair').addEventListener('click', () => {
-      if (confirm('Sair da partida?')) {
-        this.cancelar();
-        aoSair();
-      }
+    this.montarMesa({
+      partida,
+      humanos,
+      niveis,
+      escala,
+      aoSair,
+      regras: REGRAS_CACHETA,
+      centro: '<div class="pilhas" id="pilhas"></div>',
     });
-    this.$('#ver-regras').addEventListener('click', () => this.mostrarRegras());
-    this.$('#abrir-placar').addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      this.$('#placar').classList.toggle('aberto');
-    });
-    this.$('#area').addEventListener('click', () => this.$('#placar').classList.remove('aberto'));
-    this.$('#area').addEventListener('pointerdown', (ev) => this.aoPressionar(ev));
     this.$('#painel').addEventListener('click', (ev) => {
       const d = ev.target.closest('[data-decisao]');
       if (d && this.modo === 'decisao') this.responder(d.dataset.decisao);
@@ -332,21 +78,29 @@ export class UI {
       else if (b.dataset.acao === 'descartar' && this.selecionada !== null) this.descartar(this.selecionada);
       else if (b.dataset.acao === 'bater' && this.modo === 'descartar' && this.batida) this.responder({ tipo: 'bater' });
     });
-    this.ajustarTamanhos();
     this.render();
   }
 
-  nome(i) {
-    return this.partida ? this.partida.jogadores[i].nome : '';
+  aoTrocarVisao() {
+    this.selecionada = null;
+    this.nova = null;
   }
 
-  ehHumano(i) {
-    return this.humanos.includes(i);
+  iniciarPedido(r) {
+    this.batida = r.modo === 'descartar' ? r.dados : null;
+    this.selecionada = null;
+    if (this.batida) vibrar(80);
+    super.iniciarPedido(r);
+  }
+
+  responder(valor) {
+    this.batida = null;
+    this.selecionada = null;
+    super.responder(valor);
   }
 
   visao() {
     const v = this.partida.visaoDe(this.viewer);
-    // Mantém a ordem escolhida pelo jogador; carta nova entra onde ele soltou (ou à direita).
     let ordem = this.ordens.get(this.viewer) || [];
     const ids = new Set(v.mao.map((c) => c.id));
     const tinha = ordem.length > 0;
@@ -366,7 +120,6 @@ export class UI {
     this.ordens.set(this.viewer, ordem);
     if (this.nova !== null && !ids.has(this.nova)) this.nova = null;
     if (this.selecionada !== null && !ids.has(this.selecionada)) this.selecionada = null;
-    // O lixo desenhado acompanha os eventos públicos; se divergir, volta ao topo real.
     const topo = this.lixoVisivel[this.lixoVisivel.length - 1];
     if ((topo && topo !== v.lixoTopo) || (!topo && v.lixoTopo)) this.lixoVisivel = v.lixoTopo ? [v.lixoTopo] : [];
     return v;
@@ -375,52 +128,15 @@ export class UI {
   render() {
     if (!this.partida || !this.$('#mesa')) return;
     const v = this.visao();
-    this.renderAssentos(v);
+    this.renderAssentos(v, (p) => ({
+      cartas: this.distribuindo ? 0 : p.nCartas,
+      fora: p.eliminado || p.decisao === 'correr',
+      vez: v.vez === p.indice && v.fase === 'jogo',
+    }));
     this.renderPilhas(v);
     this.renderPainel(v);
     this.renderZonaMao(v);
     this.renderPlacar(v);
-  }
-
-  // Adversários em volta da mesa, em ordem de jogo a partir de quem está olhando.
-  renderAssentos(v) {
-    const mesa = this.$('#mesa');
-    const W = mesa.clientWidth;
-    const H = mesa.clientHeight;
-    const n = v.jogadores.length;
-    const outros = [];
-    for (let k = 1; k < n; k++) outros.push((this.viewer + k) % n);
-    const cwm = this.cwBase * 0.42;
-    const sw = Math.max(this.cwBase * 1.6, 96);
-    const sh = cwm * 1.42 + this.cwBase * 0.55;
-    const rx = Math.max(10, W / 2 - sw / 2 - 4);
-    const ry = Math.max(10, H / 2 - sh / 2 - 4);
-    // Arco de lugares a partir do topo da mesa. Em pé (mesa alta), com muita
-    // gente, os lugares descem pelas laterais.
-    const m = outros.length;
-    const emPe = H > W * 1.2;
-    const meio = (emPe ? [0, 0, 60, 110, 125, 145] : [0, 0, 70, 110, 110, 110])[m] || 110;
-    const angulos = m === 1 ? [90] : outros.map((_, k) => 90 + meio - (k * 2 * meio) / (m - 1));
-    this.$('#assentos').innerHTML = outros
-      .map((i, k) => {
-        const p = v.jogadores[i];
-        const a = (angulos[k] * Math.PI) / 180;
-        const x = W / 2 + rx * Math.cos(a);
-        const y = H / 2 - ry * Math.sin(a);
-        const qtd = this.distribuindo ? 0 : p.nCartas;
-        const leque = Array.from({ length: qtd }, (_, j) => {
-          const m = j - (qtd - 1) / 2;
-          return htmlVerso('', `transform: translateX(${m * cwm * 0.2}px) rotate(${m * 5}deg)`);
-        }).join('');
-        const fora = p.eliminado || p.decisao === 'correr';
-        const nivel = this.niveis[i];
-        const cls = [fora ? 'fora' : '', v.vez === i && v.fase === 'jogo' ? 'vez' : ''].join(' ');
-        return `<div class="assento ${cls}" data-i="${i}" style="left:${x}px;top:${y}px">
-          <div class="leque">${leque}</div>
-          <div class="placa">${v.dealer === i ? '<span class="dealer">D</span>' : ''}<span class="nome">${esc(p.nome)}</span>${nivel ? `<span class="nivel n${nivel}">${NOMES_NIVEL[nivel]}</span>` : ''}</div>
-        </div>`;
-      })
-      .join('');
   }
 
   renderPilhas(v) {
@@ -463,27 +179,21 @@ export class UI {
     this.$('#zona-mao').classList.toggle('vez', v.vez === this.viewer && v.fase === 'jogo' && this.maoVisivel);
     this.$('#zona-mao').classList.toggle('fora', eu.eliminado || eu.decisao === 'correr');
     const botoes = [];
-    if (this.maoVisivel && v.mao.length && !this.distribuindo) {
-      botoes.push('<button class="botao pequeno" data-acao="organizar">Organizar</button>');
-    }
-    if (this.modo === 'descartar' && this.selecionada !== null) {
-      botoes.push('<button class="botao pequeno" data-acao="descartar">Descartar</button>');
-    }
+    if (this.maoVisivel && v.mao.length && !this.distribuindo) botoes.push('<button class="botao pequeno" data-acao="organizar">Organizar</button>');
+    if (this.modo === 'descartar' && this.selecionada !== null) botoes.push('<button class="botao pequeno" data-acao="descartar">Descartar</button>');
     if (this.modo === 'descartar' && this.batida) botoes.push('<button class="botao bater" data-acao="bater">Bater!</button>');
     this.$('#acoes').innerHTML = botoes.join('');
     this.renderMao(v);
   }
 
   renderMao(v = null) {
-    if (!this.partida) return;
-    if (this.arrastando) return; // redesenha quando o arrasto terminar
+    if (!this.partida || this.arrastando) return;
     v = v || this.visao();
     const mao = this.$('#mao');
-    let html;
-    let n;
+    let html = '';
+    let n = 0;
     if (this.distribuindo) {
       html = '';
-      n = 0;
     } else if (!this.maoVisivel) {
       n = v.mao.length;
       html = Array.from({ length: n }, () => htmlVerso()).join('');
@@ -508,99 +218,19 @@ export class UI {
     mao.innerHTML = html;
   }
 
-  ajustarSobreposicao(mao, n) {
-    const cw = this.cwBase;
-    const largura = mao.clientWidth - 8;
-    let f = n > 1 ? (largura / cw - 1) / (n - 1) : 1;
-    f = Math.max(0.28, Math.min(0.8, f));
-    mao.style.setProperty('--sobre', `${(f - 1) * cw}px`);
-  }
-
-  // Placar escrito à mão: os valores antigos ficam riscados.
   renderPlacar(v) {
-    const linhas = v.jogadores
-      .map((p) => {
-        const hist = this.historico[p.indice] || [p.pontos];
-        const vis = hist.slice(-5);
-        const nums = vis
-          .map((x, k) => (k < vis.length - 1 ? `<s>${Math.max(0, x)}</s>` : `<b>${Math.max(0, x)}</b>`))
-          .join(' ');
-        const cls = [
+    this.renderPlacarPapel(
+      v.jogadores.map((p) => ({
+        nome: p.nome,
+        hist: (this.historico[p.indice] || [p.pontos]).map((x) => Math.max(0, x)),
+        cls: [
           p.eliminado ? 'eliminado' : '',
           p.decisao === 'correr' ? 'correu' : '',
           v.vez === p.indice && v.fase === 'jogo' ? 'vez' : '',
-        ].join(' ');
-        const inclina = giro(p.indice * 7 + 3, 1.2);
-        return `<div class="linha-placar ${cls}" style="transform: rotate(${inclina}deg)"><span class="nome">${esc(p.nome)}</span><span class="pts">${nums}</span></div>`;
-      })
-      .join('');
-    this.$('#placar').innerHTML = `<div class="papel"><div class="papel-titulo">Placar${v.rodada ? ` <small>rodada ${v.rodada}</small>` : ''}</div>${linhas}</div>`;
-  }
-
-  // -------------------------------------------------------------------------
-  // Posições na tela (para animações)
-  // -------------------------------------------------------------------------
-  rectDe(el) {
-    const r = el.getBoundingClientRect();
-    return { left: r.left, top: r.top, width: r.width, height: r.height };
-  }
-
-  rectCentrado(cx, cy, w) {
-    return { left: cx - w / 2, top: cy - w * 0.71, width: w, height: w * 1.42 };
-  }
-
-  rectPilha(nome) {
-    const p = this.$(`[data-pilha="${nome}"]`);
-    return p ? this.rectDe(p) : null;
-  }
-
-  rectJogador(i) {
-    if (i === this.viewer) {
-      const r = this.$('#mao').getBoundingClientRect();
-      return this.rectCentrado(r.left + r.width / 2, r.bottom - this.cwBase * 0.71 - 4, this.cwBase);
-    }
-    const l = this.$(`.assento[data-i="${i}"] .leque`);
-    if (!l) return null;
-    const r = l.getBoundingClientRect();
-    return this.rectCentrado(r.left + r.width / 2, r.top + r.height / 2, this.cwBase * 0.42);
-  }
-
-  // Uma carta voando de um ponto a outro da mesa.
-  voar({ carta = null, de, para, duracao = 420, atraso = 0, giroDe = 0, giroPara = 0 }) {
-    const camada = this.$('#voo');
-    if (!camada || !de || !para) return Promise.resolve();
-    const tmp = document.createElement('div');
-    tmp.innerHTML = carta ? htmlCarta(carta, 'voando') : htmlVerso('voando');
-    const el = tmp.firstElementChild;
-    el.style.setProperty('--cw', de.width + 'px');
-    el.style.left = de.left + 'px';
-    el.style.top = de.top + 'px';
-    camada.appendChild(el);
-    const dx = para.left + para.width / 2 - (de.left + de.width / 2);
-    const dy = para.top + para.height / 2 - (de.top + de.height / 2);
-    const s = para.width / de.width;
-    const anim = el.animate(
-      [
-        { transform: `translate(0px, 0px) rotate(${giroDe}deg) scale(1)` },
-        { transform: `translate(${dx}px, ${dy}px) rotate(${giroPara}deg) scale(${s})` },
-      ],
-      { duration: duracao * this.escalaAnim, delay: atraso, easing: 'cubic-bezier(.25,.8,.35,1)', fill: 'both' }
+        ].join(' '),
+      })),
+      v.rodada ? `rodada ${v.rodada}` : ''
     );
-    return anim.finished.then(
-      () => el.remove(),
-      () => el.remove()
-    );
-  }
-
-  toast(texto, ms = 1600) {
-    const t = this.$('#toast');
-    if (!t) return;
-    t.textContent = texto;
-    t.classList.remove('mostrar');
-    void t.offsetWidth;
-    t.classList.add('mostrar');
-    clearTimeout(this.tToast);
-    this.tToast = setTimeout(() => t.classList.remove('mostrar'), ms);
   }
 
   // -------------------------------------------------------------------------
@@ -624,49 +254,27 @@ export class UI {
   aoMover(ev) {
     const g = this.gesto;
     if (!g || ev.pointerId !== g.pid) return;
-    const dx = ev.clientX - g.x;
-    const dy = ev.clientY - g.y;
     if (!g.ativo) {
-      if (Math.hypot(dx, dy) < 7) return;
+      if (Math.hypot(ev.clientX - g.x, ev.clientY - g.y) < 7) return;
       if (!this.iniciarArrasto(g)) {
         this.gesto = null;
         return;
       }
     }
     ev.preventDefault();
-    g.el.style.transform = `translate(${dx}px, ${dy}px) rotate(${Math.max(-12, Math.min(12, dx * 0.04))}deg) scale(1.06)`;
+    this.moverArrastada(g, ev);
     const sobreLixo = g.tipo === 'mao' && this.modo === 'descartar' && this.dentro(ev, this.rectPilha('lixo'), 24);
     this.$('[data-pilha="lixo"]').classList.toggle('alvo', sobreLixo);
-    const zona = this.$('#zona-mao').getBoundingClientRect();
-    const sobreMao = ev.clientY > zona.top - this.cwBase * 0.6 && !sobreLixo;
+    const sobreMao = this.sobreAMao(ev) && !sobreLixo;
     if (sobreMao) this.posicionarVaga(ev.clientX);
     else if (g.tipo === 'pilha') this.removerVaga();
     g.sobreLixo = sobreLixo;
     g.sobreMao = sobreMao;
   }
 
-  dentro(ev, r, margem = 0) {
-    return (
-      r &&
-      ev.clientX >= r.left - margem &&
-      ev.clientX <= r.left + r.width + margem &&
-      ev.clientY >= r.top - margem &&
-      ev.clientY <= r.top + r.height + margem
-    );
-  }
-
   iniciarArrasto(g) {
-    const voo = this.$('#voo');
     if (g.tipo === 'mao') {
-      const r = g.el.getBoundingClientRect();
-      const vaga = document.createElement('div');
-      vaga.className = 'vaga';
-      g.el.parentNode.insertBefore(vaga, g.el);
-      g.el.classList.remove('selecionada');
-      g.el.classList.add('arrastada');
-      g.el.style.left = r.left + 'px';
-      g.el.style.top = r.top + 'px';
-      voo.appendChild(g.el);
+      this.pegarCartaDaMao(g.el);
     } else {
       const v = this.partida.visaoDe(this.viewer);
       const topo = g.pilha.querySelector('.pilha-cartas .carta:last-child');
@@ -678,66 +286,12 @@ export class UI {
       g.el.style.setProperty('--cw', r.width + 'px');
       g.el.style.left = r.left + 'px';
       g.el.style.top = r.top + 'px';
-      voo.appendChild(g.el);
+      this.$('#voo').appendChild(g.el);
       if (g.origem === 'lixo') topo.style.visibility = 'hidden';
     }
     g.ativo = true;
     this.arrastando = true;
     return true;
-  }
-
-  // Contorno pontilhado mostrando onde a carta vai entrar na mão.
-  posicionarVaga(x) {
-    const mao = this.$('#mao');
-    let vaga = mao.querySelector('.vaga');
-    const cartas = [...mao.children].filter((k) => !k.classList.contains('vaga'));
-    let antes = null;
-    for (const c of cartas) {
-      const r = c.getBoundingClientRect();
-      if (x < r.left + r.width / 2) {
-        antes = c;
-        break;
-      }
-    }
-    if (vaga && (vaga.nextElementSibling === antes || (!antes && vaga === mao.lastElementChild))) return;
-    this.flip(mao, () => {
-      if (!vaga) {
-        vaga = document.createElement('div');
-        vaga.className = 'vaga';
-        this.ajustarSobreposicao(mao, cartas.length + 1);
-      }
-      mao.insertBefore(vaga, antes);
-    });
-  }
-
-  removerVaga() {
-    const mao = this.$('#mao');
-    const vaga = mao.querySelector('.vaga');
-    if (!vaga) return;
-    this.flip(mao, () => {
-      vaga.remove();
-      this.ajustarSobreposicao(mao, mao.children.length);
-    });
-  }
-
-  indiceDaVaga() {
-    const mao = this.$('#mao');
-    const filhos = [...mao.children];
-    const i = filhos.findIndex((k) => k.classList.contains('vaga'));
-    return i < 0 ? null : i;
-  }
-
-  // Anima os irmãos para as novas posições (FLIP).
-  flip(container, mudar, duracao = 170) {
-    const antes = new Map();
-    for (const k of container.children) antes.set(k, k.getBoundingClientRect().left);
-    mudar();
-    for (const k of container.children) {
-      const a = antes.get(k);
-      if (a === undefined) continue;
-      const d = a - k.getBoundingClientRect().left;
-      if (Math.abs(d) > 0.5) k.animate([{ translate: `${d}px 0` }, { translate: '0 0' }], { duration: duracao, easing: 'ease-out' });
-    }
   }
 
   aoSoltar(ev, cancelado) {
@@ -761,29 +315,16 @@ export class UI {
         this.descartar(g.id);
         return;
       }
-      const idx = this.indiceDaVaga();
-      const de = this.rectDe(g.el);
-      g.el.remove();
-      const ordem = (this.ordens.get(this.viewer) || []).filter((x) => x !== g.id);
-      ordem.splice(idx === null ? ordem.length : idx, 0, g.id);
-      this.ordens.set(this.viewer, ordem);
+      const { nova, de } = this.soltarNaMao(g, this.ordens.get(this.viewer) || []);
+      this.ordens.set(this.viewer, nova);
       this.render();
-      const novo = this.$(`#mao .carta[data-id="${g.id}"]`);
-      if (novo) {
-        const r = novo.getBoundingClientRect();
-        novo.animate(
-          [{ translate: `${de.left - r.left}px ${de.top - r.top}px` }, { translate: '0 0' }],
-          { duration: 180, easing: 'ease-out' }
-        );
-      }
+      this.animarDe(this.$(`#mao .carta[data-id="${g.id}"]`), de);
       return;
     }
-
-    // Arrastou do monte/lixo
     if (!cancelado && g.sobreMao && this.modo === 'comprar') {
       this.insercao = this.indiceDaVaga();
       this.elSolto = g.el;
-      this.removerVagaSemAnimar();
+      this.removerVaga(false);
       this.comprar(g.origem);
       return;
     }
@@ -791,14 +332,9 @@ export class UI {
     const de = this.rectDe(g.el);
     g.el.remove();
     this.removerVaga();
-    this.voar({ carta: g.origem === 'lixo' ? this.partida.visaoDe(this.viewer).lixoTopo : null, de, para: volta, duracao: 200 }).then(
-      () => this.render()
+    this.voar({ carta: g.origem === 'lixo' ? this.partida.visaoDe(this.viewer).lixoTopo : null, de, para: volta, duracao: 200 }).then(() =>
+      this.render()
     );
-  }
-
-  removerVagaSemAnimar() {
-    const vaga = this.$('#mao .vaga');
-    if (vaga) vaga.remove();
   }
 
   tocarCarta(id) {
@@ -811,19 +347,10 @@ export class UI {
   }
 
   organizar() {
-    const mao = this.$('#mao');
-    const antes = new Map([...mao.querySelectorAll('.carta')].map((el) => [el.dataset.id, el.getBoundingClientRect()]));
+    const antes = this.posicoesDaMao();
     this.ordens.set(this.viewer, organizarMao(this.visao().mao, this.comCoringas).map((c) => c.id));
     this.renderZonaMao(this.visao());
-    for (const el of mao.querySelectorAll('.carta')) {
-      const a = antes.get(el.dataset.id);
-      if (!a) continue;
-      const r = el.getBoundingClientRect();
-      el.animate([{ translate: `${a.left - r.left}px ${a.top - r.top}px` }, { translate: '0 0' }], {
-        duration: 260,
-        easing: 'cubic-bezier(.3,.8,.3,1)',
-      });
-    }
+    this.animarReordenacao(antes);
   }
 
   comprar(origem) {
@@ -846,8 +373,7 @@ export class UI {
   }
 
   // -------------------------------------------------------------------------
-  // Jogadores humanos (mesma interface dos bots). Vários humanos no mesmo
-  // aparelho: cada um vê a própria mão só depois de tocar em "Ver cartas".
+  // Jogador humano
   // -------------------------------------------------------------------------
   criarAgenteHumano(indice) {
     return {
@@ -856,67 +382,6 @@ export class UI {
       escolherDescarte: (v) => this.pedir(indice, 'descartar', v.batida),
       quererFurar: (v, sinal) => this.pedirFurar(indice, v, sinal),
     };
-  }
-
-  pedir(jogador, modo, batida = null) {
-    return new Promise((resolve, reject) => {
-      this.fila.push({ jogador, modo, batida, resolve, reject });
-      this.proximoPedido();
-    });
-  }
-
-  proximoPedido() {
-    if (this.atual || !this.fila.length || !this.partida) return;
-    const r = this.fila.shift();
-    this.atual = r;
-    if (this.multi && (this.viewer !== r.jogador || !this.maoVisivel)) {
-      if (this.viewer !== r.jogador) {
-        this.viewer = r.jogador;
-        this.selecionada = null;
-        this.nova = null;
-      }
-      this.maoVisivel = false;
-      this.render();
-      this.mostrarCapa(r.jogador).then(() => {
-        if (this.atual !== r) return;
-        this.maoVisivel = true;
-        this.iniciarPedido(r);
-      });
-    } else {
-      this.iniciarPedido(r);
-    }
-  }
-
-  iniciarPedido(r) {
-    this.modo = r.modo;
-    this.batida = r.batida;
-    this.selecionada = null;
-    if (r.batida) vibrar(80);
-    this.render();
-  }
-
-  responder(valor) {
-    const r = this.atual;
-    if (!r) return;
-    this.atual = null;
-    this.modo = 'espera';
-    this.batida = null;
-    this.selecionada = null;
-    if (this.multi && r.modo !== 'comprar') this.maoVisivel = false;
-    r.resolve(valor);
-    this.render();
-    this.proximoPedido();
-  }
-
-  mostrarCapa(jogador) {
-    const capa = this.$('#capa');
-    capa.innerHTML = `<div class="capa"><div class="capa-nome">${esc(this.nome(jogador))}</div><button class="botao principal grande">Ver cartas</button></div>`;
-    return new Promise((resolve) => {
-      capa.querySelector('button').addEventListener('click', () => {
-        capa.innerHTML = '';
-        resolve();
-      });
-    });
   }
 
   pedirFurar(jogador, v, sinal) {
@@ -952,30 +417,33 @@ export class UI {
     });
   }
 
-  cancelar() {
-    const pendentes = [this.atual, ...this.fila].filter(Boolean);
-    this.atual = null;
-    this.fila = [];
-    for (const t of [...this.furando]) t(false);
-    this.partida = null;
-    for (const p of pendentes) p.reject(new Cancelada());
-  }
-
   // -------------------------------------------------------------------------
-  // Eventos do motor (com animações)
+  // Eventos do motor
   // -------------------------------------------------------------------------
   async onEvento(e, partida) {
     if (partida !== this.partida) throw new Cancelada();
     const t = (ms) => esperar(ms * this.escala);
     switch (e.tipo) {
-      case 'rodadaInicio':
+      case 'rodadaInicio': {
         this.ordens = new Map();
         this.nova = null;
         this.selecionada = null;
         this.insercao = null;
         this.lixoVisivel = [];
-        await this.animarDistribuicao(e);
+        this.distribuindo = true;
+        this.render();
+        const n = partida.jogadores.length;
+        const ordem = [];
+        for (let k = 1; k <= n; k++) {
+          const i = (e.dealer + k) % n;
+          if (e.participantes.includes(i)) ordem.push(i);
+        }
+        await this.animarDistribuicao(ordem, partida.opcoes.cartasPorJogador, this.rectPilha('monte'));
+        this.distribuindo = false;
+        this.render();
+        this.animarEntradaMao();
         break;
+      }
       case 'decisoes': {
         this.render();
         const jogam = Object.keys(e.decisoes).filter((i) => e.decisoes[i] === 'jogar').map(Number);
@@ -1004,7 +472,7 @@ export class UI {
         }
         this.modo = 'espera';
         this.render();
-        await this.mostrarResumo(e, partida);
+        await this.resumoRodada(e, partida);
         if (this.humanos.every((i) => partida.jogadores[i].eliminado) && partida.ativos().length > 1) {
           throw new FimDosHumanos();
         }
@@ -1013,41 +481,6 @@ export class UI {
         this.render();
     }
     if (partida !== this.partida) throw new Cancelada();
-  }
-
-  async animarDistribuicao(e) {
-    this.distribuindo = true;
-    this.render();
-    const n = this.partida.jogadores.length;
-    const ordem = [];
-    for (let k = 1; k <= n; k++) {
-      const i = (e.dealer + k) % n;
-      if (e.participantes.includes(i)) ordem.push(i);
-    }
-    const origem = this.rectPilha('monte');
-    const destinos = new Map(ordem.map((i) => [i, this.rectJogador(i)]));
-    const voos = [];
-    let atraso = 0;
-    const passo = 32 * this.escalaAnim;
-    for (let k = 0; k < this.partida.opcoes.cartasPorJogador; k++) {
-      for (const i of ordem) {
-        voos.push(this.voar({ de: origem, para: destinos.get(i), duracao: 300, atraso }));
-        atraso += passo;
-      }
-    }
-    await Promise.all(voos);
-    this.distribuindo = false;
-    this.render();
-    const mao = this.$('#mao');
-    if (mao) {
-      [...mao.children].forEach((el, k) =>
-        el.animate([{ opacity: 0, translate: '0 12px' }, { opacity: 1, translate: '0 0' }], {
-          duration: 220,
-          delay: k * 25,
-          fill: 'backwards',
-        })
-      );
-    }
   }
 
   async animarCompra(e) {
@@ -1094,15 +527,10 @@ export class UI {
       }
     }
     if (!de) de = this.rectJogador(i);
-    if (i !== this.viewer) this.renderAssentosApos();
+    if (i !== this.viewer) this.render();
     await this.voar({ carta: e.carta, de, para: this.rectPilha('lixo'), duracao: 460, giroPara: giro(e.carta.id, 9) });
     this.lixoVisivel.push(e.carta);
     this.render();
-  }
-
-  // Atualiza só a quantidade de cartas no leque de quem descartou.
-  renderAssentosApos() {
-    this.renderAssentos(this.partida.visaoDe(this.viewer));
   }
 
   async animarReembaralho() {
@@ -1131,7 +559,7 @@ export class UI {
     await esperar(1200);
   }
 
-  mostrarResumo(e, partida) {
+  resumoRodada(e, partida) {
     const nomeV = e.vencedor !== null ? this.nome(e.vencedor) : '';
     let titulo;
     if (e.motivo === 'bateu') titulo = `${nomeV} bateu`;
@@ -1140,9 +568,7 @@ export class UI {
     else if (e.motivo === 'todosCorreram') titulo = 'Todos correram';
     else titulo = 'As cartas acabaram';
     const jogos = e.jogos
-      ? `<div class="jogos-batida">${e.jogos
-          .map((j) => `<div class="jogo-mini">${ordenarGrupo(j).map((c) => htmlCarta(c, 'mini')).join('')}</div>`)
-          .join('')}</div>`
+      ? `<div class="jogos-batida">${e.jogos.map((j) => `<div class="jogo-mini">${ordenarGrupo(j).map((c) => htmlCarta(c, 'mini')).join('')}</div>`).join('')}</div>`
       : '';
     const linhas = Object.keys(e.perdas)
       .map(Number)
@@ -1152,61 +578,22 @@ export class UI {
         return `<tr class="${this.ehHumano(i) ? 'voce' : ''}"><td>${esc(this.nome(i))}</td><td class="${perda ? 'perda' : ''}">${perda ? '−' + perda : '—'}</td><td><b>${Math.max(0, e.pontos[i])}</b>${elim ? ' <span class="tag-elim">fora</span>' : ''}</td></tr>`;
       })
       .join('');
-    const acabou =
-      partida.ativos().length <= 1 || this.humanos.every((i) => partida.jogadores[i].eliminado);
-    const camada = this.$('#camada');
-    camada.innerHTML = `<div class="modal"><div class="caixa resumo">
-      <h2>${esc(titulo)}</h2>
-      ${jogos}
-      <table class="tabela">${linhas}</table>
-      <button class="botao principal grande" id="continuar">${acabou ? 'Resultado' : 'Próxima rodada'}</button>
-    </div></div>`;
-    return new Promise((resolve) => {
-      camada.querySelector('#continuar').addEventListener('click', () => {
-        camada.innerHTML = '';
-        resolve();
-      });
+    const acabou = partida.ativos().length <= 1 || this.humanos.every((i) => partida.jogadores[i].eliminado);
+    return this.mostrarResumo({
+      titulo,
+      corpo: `${jogos}<table class="tabela">${linhas}</table>`,
+      botao: acabou ? 'Resultado' : 'Próxima rodada',
     });
   }
 
   mostrarFim({ partida, vencedores, stats }) {
-    const nomes = (lista) => lista.map((i) => esc(partida.jogadores[i].nome)).join(' e ');
-    let titulo;
-    let classe = '';
-    if (!this.multi) {
-      const h = this.humanos[0];
-      if (vencedores && vencedores.includes(h)) {
-        titulo = vencedores.length === 1 ? '🏆 Você venceu!' : 'Empate!';
-        classe = 'vitoria';
-      } else titulo = 'Você foi eliminado';
-    } else if (vencedores && vencedores.length) {
-      titulo = vencedores.length === 1 ? `🏆 ${nomes(vencedores)} venceu!` : `Empate: ${nomes(vencedores)}`;
-      classe = vencedores.some((i) => this.ehHumano(i)) ? 'vitoria' : '';
-    } else {
-      titulo = 'Os bots venceram';
-    }
-    const placar = partida.jogadores
+    const empate = !!vencedores && vencedores.length > 1;
+    let { titulo, classe } = this.tituloFim(vencedores, empate);
+    if (!this.multi && !(vencedores && vencedores.includes(this.humanos[0]))) titulo = 'Você foi eliminado';
+    const linhas = partida.jogadores
       .slice()
       .sort((a, b) => b.pontos - a.pontos)
-      .map(
-        (p) =>
-          `<tr class="${this.ehHumano(p.indice) ? 'voce' : ''}"><td>${esc(p.nome)}</td><td>${p.pontos <= 0 ? 'eliminado' : p.pontos + ' pts'}</td></tr>`
-      )
-      .join('');
-    const camada = this.$('#camada');
-    camada.innerHTML = `<div class="modal"><div class="caixa fim ${classe}">
-      <h2>${titulo}</h2>
-      <table class="tabela">${placar}</table>
-      ${stats ? `<p class="pequeno">Partidas: ${stats.partidas} · Vitórias: ${stats.vitorias}</p>` : ''}
-      <div class="linha-botoes">
-        <button class="botao principal" id="novamente">Jogar de novo</button>
-        <button class="botao" id="menu">Menu</button>
-      </div>
-    </div></div>`;
-    this.partida = null;
-    return new Promise((resolve) => {
-      camada.querySelector('#novamente').addEventListener('click', () => resolve('novamente'));
-      camada.querySelector('#menu').addEventListener('click', () => resolve('menu'));
-    });
+      .map((p) => ({ nome: p.nome, texto: p.pontos <= 0 ? 'eliminado' : p.pontos + ' pts', voce: this.ehHumano(p.indice) }));
+    return this.mostrarFimBase({ titulo, classe, linhas, stats });
   }
 }

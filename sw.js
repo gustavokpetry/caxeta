@@ -1,6 +1,6 @@
 // sw.js — service worker: guarda o jogo no aparelho para funcionar offline.
 // A CADA ATUALIZAÇÃO do jogo, aumente o número da versão (v1 -> v2 -> v3...).
-const VERSAO = 'cacheta-v2';
+const VERSAO = 'cacheta-v3';
 
 const ARQUIVOS = [
   './',
@@ -9,6 +9,12 @@ const ARQUIVOS = [
   './engine.js',
   './bots.js',
   './ui.js',
+  './comum.js',
+  './menu.js',
+  './copas.js',
+  './ui-copas.js',
+  './canastra.js',
+  './ui-canastra.js',
   './main.js',
   './manifest.json',
   './icon-192.png',

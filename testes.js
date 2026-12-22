@@ -10,6 +10,8 @@ import {
   Partida,
 } from './engine.js';
 import { avaliarMao, organizarMao, criarBot } from './bots.js';
+import { PartidaCopas, criarBotCopas, cartasValidas, vencedorDaVaza, criarBaralhoCopas } from './copas.js';
+import { PartidaCanastra, criarBotCanastra, analisarJogo } from './canastra.js';
 
 // Cartas por texto: "7C" = 7 de copas, "AE" = Ás de espadas, "10O", "KP", "X" = coringa.
 // Naipes: P paus, C copas, E espadas, O ouros.
@@ -223,6 +225,101 @@ export async function rodarTestes(relatar) {
   checar('Simulação', 'toda batida tem 9 cartas em jogos válidos', resumo.batidasOk, `${resumo.batidas} batidas`);
   checar('Simulação', 'furar a vez acontece e usa a carta pega', resumo.furos > 0 && resumo.furosOk, `${resumo.furos} furos`);
   checar('Simulação', 'pontuação confere em todas as rodadas', resumo.pontosOk);
+
+  // --- Copas ---------------------------------------------------------------
+  checar('Copas', 'baralho de 52 cartas', criarBaralhoCopas().length === 52);
+  {
+    const mao = cs('2P 5P KC QE 3O');
+    const v1 = cartasValidas(mao, { vaza: [], copasQuebradas: false, primeiraVaza: true });
+    checar('Copas', 'primeira vaza abre com 2♣', v1.length === 1 && v1[0].valor === 2 && v1[0].naipe === 'P');
+    const v2 = cartasValidas(cs('5C KC 3O'), { vaza: [], copasQuebradas: false, primeiraVaza: false });
+    checar('Copas', 'não abre copas antes de quebrar', v2.length === 1 && v2[0].naipe === 'O');
+    const v3 = cartasValidas(cs('5C KC 3O'), { vaza: [{ jogador: 0, carta: c('9O') }], copasQuebradas: false, primeiraVaza: false });
+    checar('Copas', 'obrigado a seguir o naipe', v3.length === 1 && v3[0].naipe === 'O');
+    const v4 = cartasValidas(cs('5C QE 3E'), { vaza: [{ jogador: 0, carta: c('9P') }], copasQuebradas: false, primeiraVaza: true });
+    checar('Copas', 'sem o naipe na 1ª vaza: nada de pontos', v4.length === 1 && v4[0].valor === 3);
+    const vaza = [
+      { jogador: 0, carta: c('9P') },
+      { jogador: 1, carta: c('AC') },
+      { jogador: 2, carta: c('KP') },
+      { jogador: 3, carta: c('10P') },
+    ];
+    checar('Copas', 'leva a maior do naipe que abriu', vencedorDaVaza(vaza) === 2);
+  }
+  {
+    let erro = null;
+    let somasOk = true;
+    let fimOk = true;
+    for (let s2 = 0; s2 < 8; s2++) {
+      const rng = criarRng(40 + s2);
+      try {
+        const p = new PartidaCopas({
+          jogadores: [1, 2, 3, 2].map((n, i) => ({ nome: `B${i}`, agente: criarBotCopas(n, { rng, escalaTempo: 0 }) })),
+          rng,
+          aoEvento: (e) => {
+            if (e.tipo === 'maoFim') {
+              const soma = Object.values(e.ganhos).reduce((a, b) => a + b, 0);
+              if (soma !== 26 && soma !== 78) somasOk = false;
+            }
+          },
+        });
+        const v = await p.jogar();
+        const menor = Math.min(...p.jogadores.map((j) => j.pontos));
+        if (Math.max(...p.jogadores.map((j) => j.pontos)) < 100 || !v.every((i) => p.jogadores[i].pontos === menor)) fimOk = false;
+      } catch (err) {
+        erro = err.message;
+      }
+    }
+    checar('Copas', '8 partidas de bots terminam', !erro, erro || '');
+    checar('Copas', 'cada mão distribui 26 pontos (ou a lua)', somasOk);
+    checar('Copas', 'termina aos 100 e vence o menor', fimOk);
+  }
+
+  // --- Canastra --------------------------------------------------------------
+  const jogo = (t) => analisarJogo(cs(t));
+  checar('Canastra', 'sequência simples é limpa', jogo('4C 5C 6C') && jogo('4C 5C 6C').limpa);
+  checar('Canastra', 'com coringa fica suja', jogo('4C X 6C') && !jogo('4C X 6C').limpa);
+  checar('Canastra', '2 como curinga', jogo('4C 2E 6C') && !jogo('4C 2E 6C').limpa);
+  checar('Canastra', '2 do naipe no lugar é natural (A-2-3)', jogo('AC 2C 3C') && jogo('AC 2C 3C').limpa);
+  checar('Canastra', 'dois curingas não pode', !jogo('4C X 2E'));
+  checar('Canastra', 'naipes misturados não pode', !jogo('4C 5O 6C'));
+  checar('Canastra', 'K-A-2 não pode', !jogo('KC AC 2C 3C'));
+  checar('Canastra', 'Q-K-A vale', !!jogo('QC KC AC'));
+  checar('Canastra', 'canastra limpa vale 200', jogo('3E 4E 5E 6E 7E 8E 9E').bonus === 200);
+  checar('Canastra', 'canastra suja vale 100', jogo('3E 4E X 6E 7E 8E 9E').bonus === 100);
+  {
+    let erro = null;
+    let cartasOk = true;
+    let jogosOk = true;
+    for (let s2 = 0; s2 < 6; s2++) {
+      const rng = criarRng(60 + s2);
+      const niveis = s2 % 2 ? [1, 3] : [2, 3, 1, 2];
+      try {
+        const p = new PartidaCanastra({
+          jogadores: niveis.map((n, i) => ({ nome: `B${i}`, agente: criarBotCanastra(n, { rng, escalaTempo: 0 }) })),
+          rng,
+          aoEvento: (e, pt) => {
+            if (e.tipo !== 'maoFim' && e.tipo !== 'descarte') return;
+            const total =
+              pt.jogadores.reduce((a, j) => a + j.mao.length, 0) +
+              pt.monte.length +
+              pt.lixo.length +
+              pt.mortos.reduce((a, m) => a + m.length, 0) +
+              pt.times.reduce((a, t) => a + t.jogos.reduce((b, j) => b + j.cartas.length, 0), 0);
+            if (total !== 108) cartasOk = false;
+            for (const t of pt.times) for (const j of t.jogos) if (!analisarJogo(j.cartas)) jogosOk = false;
+          },
+        });
+        await p.jogar();
+        if (Math.max(...p.times.map((t) => t.pontos)) < 3000) erro = 'terminou antes de 3000';
+      } catch (err) {
+        erro = err.message;
+      }
+    }
+    checar('Canastra', '6 partidas de bots (1x1 e duplas) terminam em 3000', !erro, erro || '');
+    checar('Canastra', 'nenhuma carta some (108 sempre)', cartasOk);
+    checar('Canastra', 'todos os jogos na mesa são válidos', jogosOk);
+  }
 
   return { total, falhas };
 }
