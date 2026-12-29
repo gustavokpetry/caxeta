@@ -9,7 +9,7 @@ import { validarFoto } from './arte.js';
 
 const PREFIXO = 'cartas-gkp-';
 // Aumente quando a conversa entre os aparelhos mudar: versões diferentes não jogam juntas.
-export const VERSAO_REDE = 9;
+export const VERSAO_REDE = 10;
 const LETRAS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 export function gerarCodigo() {
@@ -338,7 +338,7 @@ export class AgenteRemoto {
     };
     this.ligar(convidado);
     // Repassa os métodos da interface de jogador de todos os jogos.
-    for (const metodo of ['decidirJogarOuCorrer', 'escolherCompra', 'escolherDescarte', 'quererFurar', 'escolherPasse', 'escolherCarta', 'escolherAcao', 'escolherTruco', 'responderTruco', 'decidirOnze']) {
+    for (const metodo of ['decidirJogarOuCorrer', 'escolherCompra', 'escolherDescarte', 'quererFurar', 'escolherPasse', 'escolherCarta', 'escolherAcao', 'escolherTruco', 'responderTruco', 'decidirOnze', 'escolherPedra', 'apostar21', 'jogar21']) {
       this[metodo] = (v, sinal) => this.pedir(metodo, v, sinal);
     }
   }

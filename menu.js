@@ -3,11 +3,15 @@ import { NOMES_NIVEL } from './bots.js';
 import { esc, mostrarRegras, desativarMesas } from './comum.js';
 import { naipe } from './arte.js';
 
-export const NOMES_JOGO = { truco: 'Truco', cacheta: 'Cacheta', copas: 'Copas', canastra: 'Canastra' };
-const SELO = { truco: 'P', cacheta: 'X', copas: 'C', canastra: 'O' };
-const GENTE = { truco: '2 ou 4', cacheta: '2 a 6', copas: '4', canastra: '2 ou 4' };
-// Jogos em que cabem 2 ou 4: onde fica guardado o formato.
-const FORMATO = { canastra: 'canastraModo', truco: 'trucoModo' };
+export const NOMES_JOGO = { truco: 'Truco', cacheta: 'Cacheta', copas: 'Copas', canastra: 'Canastra', domino: 'Dominó', vinteum: '21' };
+const SELO = { truco: 'P', cacheta: 'X', copas: 'C', canastra: 'O', domino: 'D', vinteum: 'F' };
+const GENTE = { truco: '2 ou 4', cacheta: '2 a 6', copas: '4', canastra: '2 ou 4', domino: '2 a 4', vinteum: '2 a 6' };
+// Jogos em que a pessoa escolhe quantos bots entram (até 6 na mesa).
+const MESA_LIVRE = ['cacheta', 'vinteum'];
+// Jogos com número fixo de lugares: onde fica guardado o formato.
+export const FORMATO = { canastra: 'canastraModo', truco: 'trucoModo', domino: 'dominoModo' };
+const FORMATOS = [[2, '1 contra 1'], [4, 'Duplas']];
+const FORMATOS_DOMINO = [[2, '1 contra 1'], [3, '3, cada um por si'], [4, 'Duplas']];
 
 // Cardápio: a lousa com os jogos.
 export function mostrarInicio(raiz, { sala = null, aoEscolher, aoTorneio, aoOnline, aoVoltarSala, aoRanking, aoAparencia }) {
@@ -15,7 +19,7 @@ export function mostrarInicio(raiz, { sala = null, aoEscolher, aoTorneio, aoOnli
   raiz.innerHTML = `
   <div class="tela menu inicio">
     <div class="fachada">
-      <header class="letreiro"><h1>Boteco<br>das Cartas</h1></header>
+      <header class="letreiro"><h1>Boteco<br>do 99</h1></header>
       <nav class="lousa" aria-label="Jogos">
         <h2>Cardápio</h2>
         ${Object.entries(NOMES_JOGO)
@@ -54,7 +58,7 @@ export function mostrarInicio(raiz, { sala = null, aoEscolher, aoTorneio, aoOnli
 // Quantos jogadores no total, conforme o jogo e as opções.
 // h = quantas pessoas (no online, quem está na sala).
 export function botsDaPartida(cfg, h = cfg.humanos.length) {
-  if (cfg.jogo === 'cacheta') return Math.max(h === 1 ? 1 : 0, Math.min(6 - h, cfg.nBots));
+  if (MESA_LIVRE.includes(cfg.jogo)) return Math.max(h === 1 ? 1 : 0, Math.min(6 - h, cfg.nBots));
   const total = FORMATO[cfg.jogo] ? cfg[FORMATO[cfg.jogo]] : 4;
   return Math.max(0, total - h);
 }
@@ -81,7 +85,7 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
   const maxHumanos = () => (formato ? cfg[formato] : 4);
   const ajustar = () => {
     if (cfg.humanos.length > maxHumanos()) cfg.humanos = cfg.humanos.slice(0, maxHumanos());
-    if (cfg.jogo === 'cacheta' && !sala) {
+    if (MESA_LIVRE.includes(cfg.jogo) && !sala) {
       const h = cfg.humanos.length;
       cfg.nBots = Math.max(h === 1 ? 1 : 0, Math.min(6 - h, cfg.nBots));
     }
@@ -97,7 +101,7 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
       .map((n, i) => `<input class="campo" data-humano="${i}" maxlength="12" value="${esc(n)}" placeholder="Jogador ${i + 1}">`)
       .join('');
     let botsHtml;
-    if (cfg.jogo === 'cacheta') {
+    if (MESA_LIVRE.includes(cfg.jogo)) {
       const ops = [];
       for (let n = hEfetivo === 1 ? 1 : 0; n <= 6 - hEfetivo; n++) ops.push([n, n]);
       botsHtml = seg('nBots', ops, cfg.nBots);
@@ -118,7 +122,7 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
       <div class="menu-conteudo">
         <header class="cabeca"><button class="icone" id="voltar" aria-label="Voltar ao cardápio">‹</button><h1>${NOMES_JOGO[cfg.jogo]}</h1><button class="icone" id="regras" aria-label="Regras">?</button></header>
         <section class="cartao">
-          ${formato ? `<h2>Formato</h2>${seg('formato', [[2, '1 contra 1'], [4, 'Duplas']], cfg[formato])}` : ''}
+          ${formato ? `<h2>Formato</h2>${seg('formato', cfg.jogo === 'domino' ? FORMATOS_DOMINO : FORMATOS, cfg[formato])}` : ''}
           ${
             sala
               ? ''

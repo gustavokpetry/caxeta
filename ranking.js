@@ -11,6 +11,7 @@ export const CAMPOS = [
   ['furos', 'Furou a vez'],
   ['corridas', 'Correu'],
   ['trucos', 'Pediu truco'],
+  ['naturais', '21 de saída'],
   ['palpites', 'Palpites certos'],
   ['sinucas', 'Sinucas'],
   ['cervejas', 'Cervejas'],

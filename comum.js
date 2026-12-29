@@ -212,7 +212,7 @@ export class MesaBase {
   }
 
   // Adversários em volta da mesa (ou em linha), a partir de quem está olhando.
-  // info(p) -> { cartas, fora, vez, classe }
+  // info(p) -> { cartas, fora, vez, classe, leque? (html pronto) }
   renderAssentos(v, info) {
     const mesa = this.$('#mesa');
     const W = mesa.clientWidth;
@@ -239,7 +239,7 @@ export class MesaBase {
           pos = `left:${W / 2 + rx * Math.cos(a)}px;top:${H / 2 - ry * Math.sin(a)}px`;
         }
         const qtd = Math.min(d.cartas, 14);
-        const leque = d.abertas ? this.lequeAberto(d.abertas, cwm, this.assentosEmLinha ? null : W / 2 + rx * Math.cos((angulos[k] * Math.PI) / 180), W) : Array.from({ length: qtd }, (_, j) => {
+        const leque = d.leque !== undefined ? d.leque : d.abertas ? this.lequeAberto(d.abertas, cwm, this.assentosEmLinha ? null : W / 2 + rx * Math.cos((angulos[k] * Math.PI) / 180), W) : Array.from({ length: qtd }, (_, j) => {
           const mm = j - (qtd - 1) / 2;
           return htmlVerso('', `transform: translateX(${mm * cwm * 0.2}px) rotate(${mm * 5}deg)`);
         }).join('');
@@ -319,11 +319,15 @@ export class MesaBase {
     return this.rectCentrado(r.left + r.width / 2, r.top + r.height / 2, this.cwBase * this.escalaLeque);
   }
 
+  htmlVoo(carta) {
+    return carta ? htmlCarta(carta, 'voando') : htmlVerso('voando');
+  }
+
   voar({ carta = null, de, para, duracao = 420, atraso = 0, giroDe = 0, giroPara = 0 }) {
     const camada = this.$('#voo');
     if (!camada || !de || !para) return Promise.resolve();
     const tmp = document.createElement('div');
-    tmp.innerHTML = carta ? htmlCarta(carta, 'voando') : htmlVerso('voando');
+    tmp.innerHTML = this.htmlVoo(carta);
     const el = tmp.firstElementChild;
     el.style.setProperty('--cw', de.width + 'px');
     el.style.left = de.left + 'px';
@@ -343,6 +347,35 @@ export class MesaBase {
       () => el.remove(),
       () => el.remove()
     );
+  }
+
+  // O grito: letras grandes saindo de quem pediu.
+  async gritar(i, texto) {
+    const r = this.rectJogador(i);
+    const camada = this.$('#voo');
+    if (!r || !camada) return;
+    const el = document.createElement('div');
+    el.className = 'grito';
+    el.textContent = texto;
+    camada.appendChild(el);
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const x = r.left + r.width / 2 - W / 2;
+    const y = r.top + r.height / 2 - H * 0.42;
+    vibrar(120);
+    await el
+      .animate(
+        [
+          { transform: `translate(${x}px, ${y}px) scale(0.15) rotate(-12deg)`, opacity: 0 },
+          { transform: 'translate(0, 0) scale(1.18) rotate(-7deg)', opacity: 1, offset: 0.25 },
+          { transform: 'translate(0, 0) scale(1) rotate(-5deg)', opacity: 1, offset: 0.35 },
+          { transform: 'translate(0, 0) scale(1) rotate(-5deg)', opacity: 1, offset: 0.8 },
+          { transform: 'translate(0, 0) scale(1.1) rotate(-5deg)', opacity: 0 },
+        ],
+        { duration: 1500, easing: 'ease-out' }
+      )
+      .finished.catch(() => {});
+    el.remove();
   }
 
   // Distribui cartas do ponto `origem` para cada jogador, uma por vez.

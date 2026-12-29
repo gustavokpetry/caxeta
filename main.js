@@ -10,7 +10,11 @@ import { UICopas, REGRAS_COPAS } from './ui-copas.js';
 import { UICanastra, REGRAS_CANASTRA } from './ui-canastra.js';
 import { PartidaTruco, criarBotTruco } from './truco.js';
 import { UITruco, REGRAS_TRUCO } from './ui-truco.js';
-import { mostrarInicio, mostrarMenu, totalDeJogadores, botsDaPartida, NOMES_JOGO } from './menu.js';
+import { PartidaDomino, criarBotDomino } from './domino.js';
+import { UIDomino, REGRAS_DOMINO } from './ui-domino.js';
+import { PartidaVinteum, criarBotVinteum } from './vinteum.js';
+import { UIVinteum, REGRAS_VINTEUM } from './ui-vinteum.js';
+import { mostrarInicio, mostrarMenu, totalDeJogadores, botsDaPartida, NOMES_JOGO, FORMATO } from './menu.js';
 import { Sala, Convidado, AgenteRemoto, PartidaEspelho, retrato } from './online.js';
 import { Social } from './social.js';
 import { duelo } from './sinuca.js';
@@ -31,6 +35,7 @@ const CONFIG_PADRAO = {
   coringas: true,
   canastraModo: 4,
   trucoModo: 2,
+  dominoModo: 2,
   torneioJogos: ['truco', 'cacheta', 'copas', 'canastra'],
   emTorneio: false,
   juntos: true,
@@ -43,14 +48,16 @@ const STATS_PADRAO = {
   porNivel: { 1: { p: 0, v: 0 }, 2: { p: 0, v: 0 }, 3: { p: 0, v: 0 } },
 };
 // A Cacheta mantém a chave antiga, para não perder as estatísticas já salvas.
-const CHAVE_STATS = { cacheta: 'cacheta.stats', copas: 'copas.stats', canastra: 'canastra.stats', truco: 'truco.stats' };
-const EM_DUPLA = ['canastra', 'truco']; // jogos de dois lados: não existe empate
+const CHAVE_STATS = { cacheta: 'cacheta.stats', copas: 'copas.stats', canastra: 'canastra.stats', truco: 'truco.stats', domino: 'domino.stats', vinteum: 'vinteum.stats' };
+const EM_DUPLA = ['canastra', 'truco', 'domino']; // com 4 jogam duplas; nunca terminam empatados
 
 const JOGOS = {
   cacheta: { UI: UICacheta, regras: REGRAS_CACHETA, Partida, criarBot },
   copas: { UI: UICopas, regras: REGRAS_COPAS, Partida: PartidaCopas, criarBot: criarBotCopas },
   canastra: { UI: UICanastra, regras: REGRAS_CANASTRA, Partida: PartidaCanastra, criarBot: criarBotCanastra },
   truco: { UI: UITruco, regras: REGRAS_TRUCO, Partida: PartidaTruco, criarBot: criarBotTruco },
+  domino: { UI: UIDomino, regras: REGRAS_DOMINO, Partida: PartidaDomino, criarBot: criarBotDomino },
+  vinteum: { UI: UIVinteum, regras: REGRAS_VINTEUM, Partida: PartidaVinteum, criarBot: criarBotVinteum },
 };
 
 const copia = (o) => JSON.parse(JSON.stringify(o));
@@ -120,6 +127,7 @@ function contarEvento(e, nomes) {
   const quem = nomes[e.jogador];
   if (e.tipo === 'bateu' && quem) somar(quem, e.furou ? 'furos' : 'batidas');
   if (e.tipo === 'truco' && quem) somar(quem, 'trucos');
+  if (e.tipo === 'distribuiu') for (const i of e.naturais) if (nomes[i]) somar(nomes[i], 'naturais');
   if (e.tipo === 'decisoes') {
     const valem = new Set();
     for (const [i, d] of Object.entries(e.decisoes)) {
@@ -228,9 +236,9 @@ function lugaresDasPessoas(cfg, h, total) {
 // Problema que impede começar (ou null).
 function problemaDaMesa(cfg, h) {
   if (cfg.emTorneio) return h > 4 ? 'O torneio é para até 4 pessoas.' : null;
-  const max = { copas: 4, canastra: cfg.canastraModo, truco: cfg.trucoModo, cacheta: 6 }[cfg.jogo];
+  const max = FORMATO[cfg.jogo] ? cfg[FORMATO[cfg.jogo]] : { copas: 4, cacheta: 6, vinteum: 6 }[cfg.jogo];
   if (h <= max) return null;
-  return max === 2 ? 'No 1 contra 1 cabem só 2 pessoas. Escolha Duplas.' : `${NOMES_JOGO[cfg.jogo]} é para até ${max} pessoas.`;
+  return max < 4 ? `Nesse formato cabem só ${max} pessoas. Mude o formato do jogo.` : `${NOMES_JOGO[cfg.jogo]} é para até ${max} pessoas.`;
 }
 
 // Monta os lugares de uma partida avulsa.
@@ -392,14 +400,15 @@ async function jogar(cfg, online = false) {
 // ---------------------------------------------------------------------------
 const PONTOS_COLOCACAO = [5, 3, 2, 1];
 // Partidas mais curtas, para o torneio caber numa noite.
-const OPCOES_TORNEIO = { cacheta: { pontosIniciais: 6 }, copas: { limite: 50 }, canastra: { meta: 1500 }, truco: {} };
+const OPCOES_TORNEIO = { cacheta: { pontosIniciais: 6 }, copas: { limite: 50 }, canastra: { meta: 1500 }, truco: {}, domino: { meta: 4 }, vinteum: { rodadas: 6 } };
 
 // Pontos de cada lugar pelo resultado da partida.
 export function pontosDaPartida(jogo, partida, vencedores, saidas) {
   const n = partida.jogadores.length;
   if (EM_DUPLA.includes(jogo)) return partida.jogadores.map((_, i) => (vencedores.includes(i) ? 4 : 1));
   let grupos;
-  if (jogo === 'copas') {
+  if (jogo === 'vinteum') grupos = partida.colocacao();
+  else if (jogo === 'copas') {
     const valores = [...new Set(partida.jogadores.map((p) => p.pontos))].sort((a, b) => a - b);
     grupos = valores.map((v) => partida.jogadores.filter((p) => p.pontos === v).map((p) => p.indice));
   } else {
@@ -440,7 +449,7 @@ function telaTorneioConfig() {
             return `<button data-j="${id}" class="${k >= 0 ? 'ativo' : ''}"><b>${k >= 0 ? k + 1 : '+'}</b>${n}</button>`;
           })
           .join('')}</div>
-        <p class="dica">Quatro participantes jogam versões curtas de cada jogo. Em Copas e Cacheta, o 1º ganha 5 pontos, depois 3, 2 e 1. No Truco e na Canastra, cada um da dupla vencedora ganha 4, e os outros 1. As duplas mudam a cada jogo.</p>
+        <p class="dica">Quatro participantes jogam versões curtas de cada jogo. Em Copas, na Cacheta e no 21, o 1º ganha 5 pontos, depois 3, 2 e 1. No Truco, na Canastra e no Dominó, cada um da dupla vencedora ganha 4, e os outros 1. As duplas mudam a cada jogo.</p>
         ${
           sala
             ? ''
@@ -712,7 +721,7 @@ function resumoDoJogo(cfg, h) {
   if (cfg.emTorneio) return `Torneio: ${cfg.torneioJogos.map((j) => NOMES_JOGO[j]).join(', ')}`;
   const nBots = botsDaPartida(cfg, h);
   const partes = [NOMES_JOGO[cfg.jogo]];
-  if (EM_DUPLA.includes(cfg.jogo)) partes.push(cfg[cfg.jogo === 'truco' ? 'trucoModo' : 'canastraModo'] === 2 ? '1 contra 1' : 'duplas');
+  if (FORMATO[cfg.jogo]) partes.push({ 2: '1 contra 1', 3: '3 jogadores', 4: 'duplas' }[cfg[FORMATO[cfg.jogo]]]);
   partes.push(nBots ? `${nBots} ${nBots === 1 ? 'bot' : 'bots'}` : 'sem bots');
   if (cfg.jogo === 'cacheta') partes.push(cfg.coringas ? 'com coringa' : 'sem coringa');
   return partes.join(', ');

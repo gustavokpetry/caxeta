@@ -1,13 +1,13 @@
 {
-  "name": "Cacheta",
-  "short_name": "Cacheta",
-  "description": "Cacheta contra bots, funciona offline.",
+  "name": "Boteco do 99",
+  "short_name": "Boteco do 99",
+  "description": "Truco, Cacheta, Copas e Canastra com os amigos ou contra bots.",
   "lang": "pt-BR",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#131a20",
   "theme_color": "#131a20",
   "icons": [

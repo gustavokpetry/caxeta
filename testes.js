@@ -13,6 +13,8 @@ import {
 import { avaliarMao, organizarEmTrios, ordenarGrupo, valeCoringa, criarBot } from './bots.js';
 import { PartidaCopas, criarBotCopas, cartasValidas, vencedorDaVaza, criarBaralhoCopas } from './copas.js';
 import { PartidaTruco, criarBotTruco, manilhaDe, forcaTruco, resultadoVaza, vencedorDaMao, criarBaralhoTruco } from './truco.js';
+import { PartidaDomino, criarBotDomino, criarPedras, formaDaBatida, legaisDe, quemSai, dispor } from './domino.js';
+import { PartidaVinteum, criarBotVinteum, totalDe, pagamento, ehNatural, ajustarAposta, estrategiaBasica } from './vinteum.js';
 import { PartidaCanastra, criarBotCanastra, analisarJogo } from './canastra.js';
 
 // Cartas por texto: "7C" = 7 de copas, "AE" = Ás de espadas, "10O", "KP", "X" = coringa.
@@ -453,6 +455,90 @@ export async function rodarTestes(relatar) {
     }
     checar('Truco', '12 partidas de bots terminam em 12', !erro, erro || '');
     checar('Truco', 'ninguém pede truco com alguém em 11', !onzeErrado);
+  }
+
+  // --- Dominó ------------------------------------------------------------------
+  {
+    const P = (a, b) => criarPedras().find((x) => x.a === Math.min(a, b) && x.b === Math.max(a, b));
+    checar('Dominó', '28 pedras diferentes', new Set(criarPedras().map((x) => `${x.a}${x.b}`)).size === 28);
+    checar('Dominó', 'encaixe só nas pontas', legaisDe([P(1, 2), P(3, 4), P(2, 5)], [2, 4]).map((l) => l.lado).join('') === 'EDE');
+    checar('Dominó', 'batida simples', formaDaBatida(P(1, 2), [2, 4]) === 'simples' && formaDaBatida(P(2, 4), [2, 2]) === 'simples');
+    checar('Dominó', 'carroça', formaDaBatida(P(2, 2), [2, 4]) === 'carroca');
+    checar('Dominó', 'lá e lô', formaDaBatida(P(2, 4), [4, 2]) === 'laelo');
+    checar('Dominó', 'cruzada', formaDaBatida(P(3, 3), [3, 3]) === 'cruzada');
+    checar('Dominó', 'sai a maior dupla; sem dupla, a mais pesada', quemSai([[P(6, 5)], [P(1, 1)], [P(2, 2)]]).jogador === 2 && quemSai([[P(6, 4)], [P(5, 6)]]).jogador === 1);
+    const t = new PartidaDomino({ jogadores: Array.from({ length: 4 }, (_, i) => ({ nome: `${i}` })) });
+    t.jogadores[0].mao = [P(6, 6)];
+    t.jogadores[1].mao = [P(1, 0)];
+    t.jogadores[2].mao = [P(0, 0)];
+    t.jogadores[3].mao = [P(5, 5)];
+    await t.trancar();
+    checar('Dominó', 'fechado: soma da dupla decide (11 contra 12)', t.times[1].pontos === 1 && t.times[0].pontos === 0 && t.saida === 1);
+    let erro = null;
+    let choque = 0;
+    for (let s3 = 0; s3 < 45; s3++) {
+      const rng = criarRng(900 + s3);
+      const n = 2 + (s3 % 3);
+      try {
+        const p = new PartidaDomino({
+          rng,
+          jogadores: Array.from({ length: n }, (_, i) => ({ nome: `B${i}`, agente: criarBotDomino(s3 % 9 === 0 ? 3 : 1 + (i % 2), { rng, escalaTempo: 0 }) })),
+          aoEvento: (e, q) => {
+            if (e.tipo !== 'jogada') return;
+            if (q.mesa.some((x, k) => k && q.mesa[k - 1].dir !== x.esq)) erro = 'pedras não encaixam';
+            if (q.mesa.length + q.monte.length + q.jogadores.reduce((x, j) => x + j.mao.length, 0) !== 28) erro = 'sumiu pedra';
+            for (const j of q.jogadores) for (const f of j.faltas) if (j.mao.some((x) => x.a === f || x.b === f)) erro = 'falta errada';
+            const { pedras, vagas } = dispor(q.mesa, q.centro, 5.5);
+            const tudo = [...pedras, vagas.E, vagas.D];
+            tudo.forEach((x, k) => tudo.slice(k + 1).forEach((y) => (choque += Math.abs(x.x - y.x) < (x.w + y.w) / 2 - 1e-6 && Math.abs(x.y - y.y) < (x.h + y.h) / 2 - 1e-6 ? 1 : 0)));
+          },
+        });
+        await p.jogar();
+        if (Math.max(...p.times.map((x) => x.pontos)) !== 6) erro = 'não terminou em 6';
+      } catch (err) {
+        erro = err.message;
+      }
+    }
+    checar('Dominó', '45 partidas de bots, 2 a 4 jogadores, terminam em 6', !erro, erro || '');
+    checar('Dominó', 'o desenho da fila nunca sobrepõe pedras', choque === 0);
+  }
+
+  // --- 21 ------------------------------------------------------------------------
+  {
+    const T = (x) => totalDe(cs(x));
+    checar('21', 'ás vale 11 ou 1', T('AP 6C').total === 17 && T('AP 6C').macia && T('AP 6C KO').total === 17 && !T('AP 6C KO').macia && T('AP AC 9O').total === 21);
+    checar('21', '21 de saída só com 2 cartas', ehNatural(cs('AP KC')) && !ehNatural(cs('7P 7C 7O')));
+    const pg = (m, b, a2 = 20) => pagamento(cs(m), cs(b), a2);
+    checar('21', 'paga 1 por 1, e 1,5 no 21 de saída (arredonda para cima)', pg('KP QC', '10P 9C').volta === 40 && pg('AP QC', '10P 9C').volta === 50 && pg('AP QC', '10P 9C', 15).volta === 38);
+    checar('21', 'empate devolve', pg('KP 9C', '10P 9C').volta === 20 && pg('AP KC', 'AO QO').volta === 20);
+    checar('21', 'estourou perde mesmo se a banca estourar', pg('KP 9C 5O', '10P 6C KO').volta === 0);
+    checar('21', '21 da banca de saída vence 21 com 3 cartas', pg('7P 7C 7O', 'AO QO').volta === 0);
+    checar('21', 'aposta fica entre o mínimo e o saldo', ajustarAposta(5, 100) === 10 && ajustarAposta(999, 80) === 80 && ajustarAposta('x', 100) === 10 && ajustarAposta(50, 5) === 5 && ajustarAposta(-30, 100) === 10);
+    checar('21', 'estratégia do bot difícil', estrategiaBasica(cs('10P 6C'), c('6O'), true) === 'parar' && estrategiaBasica(cs('10P 6C'), c('KO'), true) === 'pedir' && estrategiaBasica(cs('6P 5C'), c('6O'), true) === 'dobrar');
+    let erro = null;
+    let vazou = false;
+    for (let s4 = 0; s4 < 60; s4++) {
+      const rng = criarRng(1300 + s4);
+      const n = 2 + (s4 % 5);
+      try {
+        const p = new PartidaVinteum({
+          rng,
+          jogadores: Array.from({ length: n }, (_, i) => ({ nome: `B${i}`, agente: criarBotVinteum(1 + (i % 3), { rng, escalaTempo: 0 }) })),
+          aoEvento: (e, q) => {
+            if (q.jogadores.some((j) => j.pontos < 0 || !Number.isInteger(j.pontos))) erro = 'fichas inválidas';
+            if (e.tipo === 'vez' && q.visaoDe(0).banca.length !== 1) vazou = true;
+            if (e.tipo === 'rodadaFim' && totalDe(q.banca).total < 17 && e.resultados.some((r) => r.motivo === 'ganhou')) erro = 'banca parou antes do 17';
+          },
+        });
+        const v = await p.jogar();
+        const max = Math.max(...p.jogadores.map((j) => j.pontos));
+        if (max > 0 && !v.every((i) => p.jogadores[i].pontos === max)) erro = 'vencedor errado';
+      } catch (err) {
+        erro = err.message;
+      }
+    }
+    checar('21', '60 partidas de bots, 2 a 6 jogadores', !erro, erro || '');
+    checar('21', 'a carta fechada da banca não vai para os jogadores', !vazou);
   }
 
   return { total, falhas };

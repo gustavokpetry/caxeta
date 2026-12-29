@@ -275,35 +275,6 @@ export class UITruco extends MesaBase {
     };
   }
 
-  // O grito: letras grandes saindo de quem pediu.
-  async gritar(i, texto) {
-    const r = this.rectJogador(i);
-    const camada = this.$('#voo');
-    if (!r || !camada) return;
-    const el = document.createElement('div');
-    el.className = 'grito';
-    el.textContent = texto;
-    camada.appendChild(el);
-    const W = window.innerWidth;
-    const H = window.innerHeight;
-    const x = r.left + r.width / 2 - W / 2;
-    const y = r.top + r.height / 2 - H * 0.42;
-    vibrar(120);
-    await el
-      .animate(
-        [
-          { transform: `translate(${x}px, ${y}px) scale(0.15) rotate(-12deg)`, opacity: 0 },
-          { transform: 'translate(0, 0) scale(1.18) rotate(-7deg)', opacity: 1, offset: 0.25 },
-          { transform: 'translate(0, 0) scale(1) rotate(-5deg)', opacity: 1, offset: 0.35 },
-          { transform: 'translate(0, 0) scale(1) rotate(-5deg)', opacity: 1, offset: 0.8 },
-          { transform: 'translate(0, 0) scale(1.1) rotate(-5deg)', opacity: 0 },
-        ],
-        { duration: 1500, easing: 'ease-out' }
-      )
-      .finished.catch(() => {});
-    el.remove();
-  }
-
   // --- Eventos ----------------------------------------------------------------
   async onEvento(e, partida) {
     if (partida !== this.partida) throw new Cancelada();
