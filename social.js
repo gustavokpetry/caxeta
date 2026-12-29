@@ -16,6 +16,10 @@ const PAPEL_A = 360;
 const MAX_TRACOS = 150;
 const MAX_NUMEROS = 6000;
 const TEMPO_PAPEL = 2500;
+// Imagem no papel: JPEG reduzido, em base64.
+const CHAVE_IMAGENS = 'cartas.imagens';
+const MAX_IMAGENS = 8;
+const MAX_IMAGEM = 110000;
 const CHAVE_SONS = 'cartas.sons';
 const CHAVE_MUDO = 'cartas.mudo';
 
@@ -148,10 +152,53 @@ function validarDesenho(d) {
   return d;
 }
 
-function pintar(canvas, desenho) {
+const validarImagem = (d) => typeof d === 'string' && d.length <= MAX_IMAGEM && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(d);
+
+function carregarImagem(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('imagem inválida'));
+    img.src = src;
+  });
+}
+const abrirImagem = (dados) => carregarImagem('data:image/jpeg;base64,' + dados);
+
+// Reduz a foto até caber no papel e no limite de envio.
+async function reduzirImagem(arquivo) {
+  const url = URL.createObjectURL(arquivo);
+  try {
+    const img = await carregarImagem(url);
+    const L = img.naturalWidth || PAPEL_L;
+    const A = img.naturalHeight || PAPEL_A;
+    for (const [lado, q] of [[1.8, 0.72], [1.5, 0.6], [1.2, 0.5], [0.9, 0.4]]) {
+      const e = Math.min((PAPEL_L * lado) / L, (PAPEL_A * lado) / A);
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(L * e));
+      cv.height = Math.max(1, Math.round(A * e));
+      const c = cv.getContext('2d');
+      c.fillStyle = '#fbf7e8'; // fundo de papel para imagens transparentes
+      c.fillRect(0, 0, cv.width, cv.height);
+      c.drawImage(img, 0, 0, cv.width, cv.height);
+      const dados = cv.toDataURL('image/jpeg', q).split(',')[1];
+      if (validarImagem(dados)) return dados;
+    }
+    throw new Error('imagem grande demais');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function pintar(canvas, desenho, img = null) {
   const c = canvas.getContext('2d');
   c.setTransform(canvas.width / PAPEL_L, 0, 0, canvas.height / PAPEL_A, 0, 0);
   c.clearRect(0, 0, PAPEL_L, PAPEL_A);
+  if (img) {
+    const e = Math.min(PAPEL_L / img.naturalWidth, PAPEL_A / img.naturalHeight);
+    const w = img.naturalWidth * e;
+    const h = img.naturalHeight * e;
+    c.drawImage(img, (PAPEL_L - w) / 2, (PAPEL_A - h) / 2, w, h);
+  }
   c.lineWidth = 6;
   c.lineCap = c.lineJoin = 'round';
   for (const t of desenho) {
@@ -181,6 +228,10 @@ export function validarSocial(m) {
     if (m.desenho !== undefined) {
       r.desenho = validarDesenho(m.desenho);
       if (!r.desenho) return null;
+    }
+    if (m.imagem !== undefined) {
+      if (!validarImagem(m.imagem)) return null;
+      r.imagem = m.imagem;
     }
     return r;
   }
@@ -223,6 +274,8 @@ export class Social {
     this.alvos = alvos;
     this.euSou = euSou;
     this.desenho = [];
+    this.imagem = null; // { id, dados, img } no papel
+    this.imagens = [];
     this.cor = 0;
     this.nome = nome;
     this.enviar = enviar;
@@ -238,6 +291,8 @@ export class Social {
       this.mudo = localStorage.getItem(CHAVE_MUDO) === '1';
       const l = JSON.parse(localStorage.getItem(CHAVE_SONS));
       if (Array.isArray(l)) this.meus = l.filter((s) => s && s.dados && validarSocial({ tipo: 'som', som: s.id, dados: s.dados }));
+      const im = JSON.parse(localStorage.getItem(CHAVE_IMAGENS));
+      if (Array.isArray(im)) this.imagens = im.filter((x) => x && typeof x.id === 'string' && /^[a-z0-9]+$/.test(x.id) && validarImagem(x.dados));
     } catch {
       /* sem armazenamento */
     }
@@ -271,6 +326,8 @@ export class Social {
         <div class="papel-lado">
           <div class="canetas">${CORES.map((c, i) => `<button data-cor="${i}" style="--c:${c}" aria-label="Cor ${i + 1}"></button>`).join('')}</div>
           <div class="linha-botoes"><button class="botao pequeno" data-desfazer>Desfazer</button><button class="botao pequeno" data-limpar>Limpar</button></div>
+          <div class="imagens"></div>
+          <input type="file" accept="image/*" class="arq-img" hidden>
           <b>Tacar em</b>
           <div class="alvos"></div>
           <p class="social-aviso" role="status"></p>
@@ -434,7 +491,7 @@ export class Social {
       folha.setPointerCapture(pid);
       traco = [this.cor, ...ponto(ev)];
       this.desenho.push(traco);
-      pintar(folha, this.desenho);
+      this.repintar();
     });
     folha.addEventListener('pointermove', (ev) => {
       if (!traco || ev.pointerId !== pid) return;
@@ -442,13 +499,20 @@ export class Social {
       const n = traco.length;
       if (Math.hypot(x - traco[n - 2], y - traco[n - 1]) < 3 || numeros() > MAX_NUMEROS - 4) return;
       traco.push(x, y);
-      pintar(folha, this.desenho);
+      this.repintar();
     });
     const fim = (ev) => {
       if (ev.pointerId === pid) traco = null;
     };
     folha.addEventListener('pointerup', fim);
     folha.addEventListener('pointercancel', fim);
+    this.repintar = () => pintar(folha, this.desenho, this.imagem && this.imagem.img);
+    this.$('.arq-img').addEventListener('change', (ev) => {
+      const f = ev.target.files[0];
+      ev.target.value = '';
+      if (f) this.novaImagem(f);
+    });
+    this.desenharImagens();
     const marcar = () => {
       for (const b of this.el.querySelectorAll('[data-cor]')) b.classList.toggle('ativo', Number(b.dataset.cor) === this.cor);
     };
@@ -460,10 +524,77 @@ export class Social {
         this.cor = Number(b.dataset.cor);
         marcar();
       } else if ('desfazer' in b.dataset) this.desenho.pop();
-      else if ('limpar' in b.dataset) this.desenho = [];
+      else if ('limpar' in b.dataset) {
+        this.desenho = [];
+        this.imagem = null;
+        this.desenharImagens();
+      } else if ('novaImagem' in b.dataset) this.$('.arq-img').click();
+      else if (b.dataset.imagem) this.usarImagem(b.dataset.imagem);
+      else if (b.dataset.apagarImagem) this.apagarImagem(b.dataset.apagarImagem);
       else if (b.dataset.alvo) return this.tacar(Number(b.dataset.alvo));
-      pintar(folha, this.desenho);
+      this.repintar();
     });
+  }
+
+  // Imagens salvas neste aparelho; tocar põe no papel, tocar de novo tira.
+  desenharImagens() {
+    const ativa = this.imagem && this.imagem.id;
+    this.$('.imagens').innerHTML =
+      this.imagens
+        .map((x) => `<span class="mini-imagem ${x.id === ativa ? 'ativa' : ''}"><button data-imagem="${x.id}" aria-label="Usar imagem"><img src="data:image/jpeg;base64,${x.dados}" alt=""></button><button class="apagar" data-apagar-imagem="${x.id}" aria-label="Apagar imagem">✕</button></span>`)
+        .join('') + '<button class="botao pequeno" data-nova-imagem>🖼️ Imagem</button>';
+  }
+
+  salvarImagens(lista) {
+    try {
+      localStorage.setItem(CHAVE_IMAGENS, JSON.stringify(lista));
+    } catch {
+      return false;
+    }
+    this.imagens = lista;
+    return true;
+  }
+
+  async novaImagem(arquivo) {
+    if (arquivo.size > 40e6) return this.aviso('Imagem muito grande (máximo 40 MB).');
+    this.aviso('Preparando a imagem…');
+    try {
+      const dados = await reduzirImagem(arquivo);
+      const nova = { id: Date.now().toString(36), dados };
+      this.imagem = { ...nova, img: await abrirImagem(dados) };
+      if (this.fechado) return;
+      // Sem espaço para guardar, ela ainda pode ser usada desta vez.
+      const cheia = this.imagens.length >= MAX_IMAGENS;
+      const salvou = !cheia && this.salvarImagens([...this.imagens, nova]);
+      this.aviso(cheia ? `Já há ${MAX_IMAGENS} salvas; esta vale só agora.` : salvou ? '' : 'Sem espaço para salvar; esta vale só agora.');
+    } catch {
+      this.aviso('Não consegui abrir essa imagem. Tente JPG ou PNG.');
+    }
+    this.desenharImagens();
+    this.repintar();
+  }
+
+  async usarImagem(id) {
+    const x = this.imagens.find((y) => y.id === id);
+    if (!x) return;
+    if (this.imagem && this.imagem.id === id) this.imagem = null;
+    else {
+      try {
+        this.imagem = { ...x, img: await abrirImagem(x.dados) };
+      } catch {
+        return this.aviso('Não consegui abrir essa imagem.');
+      }
+    }
+    this.desenharImagens();
+    this.repintar();
+  }
+
+  apagarImagem(id) {
+    if (!confirm('Apagar esta imagem?')) return;
+    this.salvarImagens(this.imagens.filter((x) => x.id !== id));
+    if (this.imagem && this.imagem.id === id) this.imagem = null;
+    this.desenharImagens();
+    this.repintar();
   }
 
   desenharAlvos() {
@@ -474,11 +605,16 @@ export class Social {
   }
 
   tacar(para) {
-    if (!this.desenho.length) return this.aviso('Desenhe algo primeiro.');
+    if (!this.desenho.length && !this.imagem) return this.aviso('Desenhe algo ou escolha uma imagem.');
     if (!this.alvos().some((p) => p.assento === para)) return this.desenharAlvos();
-    if (!this.mandar({ tipo: 'papel', para, desenho: this.desenho })) return this.aviso('Espere um pouco para tacar outro.');
+    const papel = { tipo: 'papel', para };
+    if (this.desenho.length) papel.desenho = this.desenho;
+    if (this.imagem) papel.imagem = this.imagem.dados;
+    if (!this.mandar(papel)) return this.aviso('Espere um pouco para tacar outro.');
     this.desenho = [];
-    pintar(this.$('.folha'), []);
+    this.imagem = null;
+    this.desenharImagens();
+    this.repintar();
     this.aviso('');
     this.abrir(null);
   }
@@ -507,13 +643,22 @@ export class Social {
         .finished.catch(() => {});
       b.remove();
     }
-    if (this.fechado || !m.desenho || !this.euSou(m.para)) return;
+    if (!(m.desenho || m.imagem) || !this.euSou(m.para)) return;
+    let img = null;
+    if (m.imagem) {
+      try {
+        img = await abrirImagem(m.imagem);
+      } catch {
+        if (!m.desenho) return;
+      }
+    }
+    if (this.fechado) return;
     const p = document.createElement('div');
     p.className = 'colado';
     p.style.setProperty('--g', `${Math.round(Math.random() * 16 - 8)}deg`);
     p.style.animationDuration = TEMPO_PAPEL + 'ms';
     p.innerHTML = `<canvas width="${PAPEL_L * 2}" height="${PAPEL_A * 2}"></canvas><span>${esc(m.nome)}</span>`;
-    pintar(p.querySelector('canvas'), m.desenho);
+    pintar(p.querySelector('canvas'), m.desenho || [], img);
     this.$('.colados').replaceChildren(p);
     vibrar(120);
     setTimeout(() => p.remove(), TEMPO_PAPEL);

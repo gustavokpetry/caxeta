@@ -829,3 +829,10 @@ h1, h2, h3 { margin: 0; }
 .mao.com-trios > * { margin-left: 0; }
 .trio .carta.coringa .faixa { left: 6%; right: auto; font-size: calc(var(--cw) * 0.2); }
 .painel-papel { max-height: calc(100dvh - 4.5em); }
+
+.imagens { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.5em; }
+.mini-imagem { position: relative; display: block; }
+.mini-imagem button { border: none; padding: 0; background: none; color: inherit; cursor: pointer; }
+.mini-imagem img { display: block; width: 3.2em; height: 3.2em; object-fit: cover; border-radius: 0.5em; border: 2px solid rgba(255, 255, 255, 0.3); }
+.mini-imagem.ativa img { border-color: var(--ouro); }
+.mini-imagem .apagar { position: absolute; top: -0.5em; right: -0.5em; width: 1.7em; height: 1.7em; border-radius: 50%; background: rgba(0, 0, 0, 0.8); font-size: 0.8em; }

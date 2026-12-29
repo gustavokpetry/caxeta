@@ -131,9 +131,9 @@ export class Sala {
     for (const c of this.ativos()) {
       if (c === menos) continue;
       try {
-        // O desenho do papel só vai para quem foi acertado.
-        const { desenho, ...resto } = m;
-        c.conn.enviarSocial(desenho && c.jogando && c.assento === m.para ? m : resto);
+        // O conteúdo do papel só vai para quem foi acertado.
+        const { desenho, imagem, ...resto } = m;
+        c.conn.enviarSocial((desenho || imagem) && c.jogando && c.assento === m.para ? m : resto);
       } catch {
         /* caiu; o vigia remove */
       }
@@ -151,7 +151,7 @@ export class Sala {
       } else m.dados = this.sons.get(m.som);
       if (!m.dados) return;
     }
-    if (m.tipo === 'papel' && (!m.desenho || !c.jogando || m.para === c.assento)) return;
+    if (m.tipo === 'papel' && (!(m.desenho || m.imagem) || !c.jogando || m.para === c.assento)) return;
     if (!c.limite.pode(m.tipo)) return;
     const pronta = { ...m, nome: c.nome, assento: c.jogando ? c.assento : null };
     this.repassar(pronta, c);
