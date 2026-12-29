@@ -1,6 +1,7 @@
 // ui.js — interface da Cacheta (estende a mesa comum).
 import { ehJogo, motivoInvalido, NOME_VALOR, SIMBOLO_NAIPE } from './engine.js';
 import { Corrida } from './minigame.js';
+import { Sinuca, duelo } from './sinuca.js';
 import { organizarEmTrios, ordenarGrupo, valeCoringa } from './bots.js';
 import {
   MesaBase,
@@ -41,7 +42,7 @@ export const REGRAS_CACHETA = `
 <h3>Tempo</h3>
 <p>Cada jogada tem 30 segundos (dá para desligar no menu). Se acabar: na escolha inicial você corre; na sua vez, o jogo compra do monte e descarta a carta comprada, ou bate se der.</p>
 <h3>Correu?</h3>
-<p>Enquanto a rodada segue, você joga a Corrida: toque para pular as cartas, e de novo no ar para o pulo duplo.</p>
+<p>Quem está de fora dá um palpite de quem vai bater e, depois disso, vê as cartas de quem está na rodada, com os jogos prontos em verde. Enquanto isso, escolha um minigame. <b>Corrida:</b> toque para pular as cartas, e de novo no ar para o pulo duplo. <b>Sinuca:</b> puxe para trás e solte; limpe a mesa com o mínimo de tacadas (se a branca cair, conta mais uma). No online, chame alguém que também está de fora: quem derruba bola continua, e ganha quem derrubar mais.</p>
 <h3>Controles</h3>
 <ul>
 <li>Monte seus jogos nos 3 espaços pontilhados: arraste a carta, ou toque nela e depois no espaço. Cabem mais de 3 cartas em cada um.</li>
@@ -91,6 +92,18 @@ export class UICacheta extends MesaBase {
       centro: '<div class="pilhas" id="pilhas"></div>',
     });
     this.mini = null;
+    this.palpite = null;
+    duelo.zerar();
+    duelo.aoMudar = () => {
+      if (duelo.aviso) this.toast(duelo.aviso, 1600);
+      duelo.aviso = '';
+      if (this.partida && !this.gesto) this.render();
+    };
+    try {
+      this.qualMini = localStorage.getItem('cartas.minigame') === 'sinuca' ? 'sinuca' : 'corrida';
+    } catch {
+      this.qualMini = 'corrida';
+    }
     this.$('#mao').insertAdjacentHTML('afterend', '<div id="minigame" class="minigame"></div>');
     this.$('#painel').addEventListener('click', (ev) => {
       const d = ev.target.closest('[data-decisao]');
@@ -99,7 +112,8 @@ export class UICacheta extends MesaBase {
     this.$('#acoes').addEventListener('click', (ev) => {
       const b = ev.target.closest('button');
       if (!b) return;
-      if (b.dataset.acao === 'organizar') this.organizar();
+      if (this.mini) this.acaoDeFora(b);
+      else if (b.dataset.acao === 'organizar') this.organizar();
       else if (b.dataset.acao === 'descartar' && this.selecionada !== null) this.descartar(this.selecionada);
       else if (b.dataset.acao === 'bater' && this.modo === 'descartar' && this.batida) this.responder({ tipo: 'bater', jogos: this.arranjo().t.filter((g) => g.length) });
     });
@@ -123,7 +137,25 @@ export class UICacheta extends MesaBase {
     return { tipo: 'descartar', cartaId: id === undefined ? v.mao[0].id : id };
   }
 
-  // Quem correu ou foi eliminado joga a Corrida no lugar da mão.
+  // Assistindo: a mão do adversário, já separada em jogos. Com várias pessoas
+  // no mesmo aparelho não mostra, porque quem joga também veria.
+  maoAberta(v, i) {
+    const mao = !this.multi && !this.distribuindo && v.maosVistas && v.maosVistas[i];
+    if (!mao || !mao.length || !this.palpite) return null; // primeiro o palpite, depois as cartas
+    const chave = mao.map((c) => c.id).join();
+    this.abertas = this.abertas || new Map();
+    const salva = this.abertas.get(i);
+    if (salva && salva.chave === chave) return salva.lista;
+    const { trios, soltas } = organizarEmTrios(mao, this.comCoringas);
+    const lista = [
+      ...trios.flatMap((g) => g.map((carta) => ({ carta, pronto: g.length >= 3 && ehJogo(g) }))),
+      ...soltas.map((carta) => ({ carta, pronto: false })),
+    ];
+    this.abertas.set(i, { chave, lista });
+    return lista;
+  }
+
+  // Quem correu ou foi eliminado joga Corrida ou Sinuca no lugar da mão.
   // Com várias pessoas no mesmo aparelho, a tela é de quem está na vez.
   renderMinigame(v) {
     const eu = v.jogadores[this.viewer];
@@ -131,14 +163,73 @@ export class UICacheta extends MesaBase {
     const area = this.$('#minigame');
     this.$('#zona-mao').classList.toggle('com-minigame', fora);
     if (fora && !this.mini) {
-      this.mini = new Corrida(area, {
+      const Jogo = this.qualMini === 'sinuca' ? Sinuca : Corrida;
+      const tipo = this.qualMini;
+      this.mini = new Jogo(area, {
         pausado: () => !!this.$('.modal'),
-        aoPontuar: (p) => this.aoCorrida && this.aoCorrida(p),
+        aoPontuar: (p) => this.aoMinigame && this.aoMinigame(tipo, p),
       });
     } else if (!fora && this.mini) {
       this.mini.parar();
       this.mini = null;
     }
+  }
+
+  // Quem ainda está na rodada (para o palpite) e quem também está de fora.
+  naRodada(v) {
+    return v.jogadores.filter((p) => p.indice !== this.viewer && !p.eliminado && p.decisao === 'jogar');
+  }
+
+  botoesDeFora(v) {
+    if (!this.palpite && v.fase === 'jogo' && this.naRodada(v).length > 1) {
+      return `<b class="pergunta">Quem vai bater?</b>${this.naRodada(v)
+        .map((p) => `<button class="botao pequeno principal" data-palpite="${p.indice}">${esc(p.nome)}</button>`)
+        .join('')}<button class="botao pequeno" data-palpite="-1">Só ver</button>`;
+    }
+    const minis = [['corrida', '🏃 Corrida'], ['sinuca', '🎱 Sinuca']]
+      .map(([id, r]) => `<button class="botao pequeno ${id === this.qualMini ? 'principal' : ''}" data-mini="${id}">${r}</button>`)
+      .join('');
+    let extra = '';
+    if (this.online) {
+      if (duelo.fase === 'chamado') extra = `<b class="pergunta">${esc(duelo.adv.nome)} te chamou para a sinuca</b><button class="botao pequeno principal" data-duelo="topar">Topar</button><button class="botao pequeno" data-duelo="sair">Agora não</button>`;
+      else if (duelo.fase === 'chamando') extra = `<button class="botao pequeno" data-duelo="sair">Esperando ${esc(duelo.adv.nome)}… cancelar</button>`;
+      else if (duelo.fase && this.qualMini === 'sinuca') extra = `<button class="botao pequeno" data-duelo="sair">Encerrar dupla</button>`;
+      else if (!duelo.fase && this.qualMini === 'sinuca') {
+        extra = v.jogadores
+          .filter((p) => p.indice !== this.viewer && this.niveis[p.indice] === null && (p.eliminado || p.decisao === 'correr'))
+          .map((p) => `<button class="botao pequeno" data-desafio="${p.indice}">Chamar ${esc(p.nome)}</button>`)
+          .join('');
+      }
+    }
+    return duelo.fase === 'chamado' ? extra : minis + extra;
+  }
+
+  acaoDeFora(b) {
+    if (b.dataset.palpite !== undefined) {
+      const alvo = Number(b.dataset.palpite);
+      this.palpite = { alvo };
+      if (alvo >= 0 && this.aoPalpite) this.aoPalpite(alvo);
+    } else if (b.dataset.mini) return this.trocarMinigame(b.dataset.mini);
+    else if (b.dataset.desafio) duelo.desafiar(Number(b.dataset.desafio), this.nome(Number(b.dataset.desafio)));
+    else if (b.dataset.duelo === 'topar') {
+      duelo.topar();
+      if (this.qualMini !== 'sinuca') return this.trocarMinigame('sinuca');
+    } else if (b.dataset.duelo === 'sair') duelo.encerrar();
+    else return;
+    this.render();
+  }
+
+  trocarMinigame(qual) {
+    if (qual === this.qualMini) return;
+    this.qualMini = qual;
+    try {
+      localStorage.setItem('cartas.minigame', qual);
+    } catch {
+      /* sem armazenamento */
+    }
+    if (this.mini) this.mini.parar();
+    this.mini = null;
+    this.render();
   }
 
   rectJogador(i) {
@@ -209,6 +300,7 @@ export class UICacheta extends MesaBase {
     const v = this.visao();
     this.renderAssentos(v, (p) => ({
       cartas: this.distribuindo ? 0 : p.nCartas,
+      abertas: this.maoAberta(v, p.indice),
       fora: p.eliminado || p.decisao === 'correr',
       vez: v.vez === p.indice && v.fase === 'jogo',
     }));
@@ -258,6 +350,11 @@ export class UICacheta extends MesaBase {
     const eu = v.jogadores[this.viewer];
     this.$('#zona-mao').classList.toggle('vez', v.vez === this.viewer && v.fase === 'jogo' && this.maoVisivel);
     this.$('#zona-mao').classList.toggle('fora', eu.eliminado || eu.decisao === 'correr');
+    if (this.mini) {
+      this.$('#acoes').innerHTML = this.botoesDeFora(v);
+      this.renderMao(v);
+      return;
+    }
     const botoes = [];
     if (this.maoVisivel && v.mao.length && !this.distribuindo) botoes.push('<button class="botao pequeno" data-acao="organizar">Organizar</button>');
     if (this.modo === 'descartar' && this.selecionada !== null) botoes.push('<button class="botao pequeno" data-acao="descartar">Descartar</button>');
@@ -568,6 +665,7 @@ export class UICacheta extends MesaBase {
     switch (e.tipo) {
       case 'rodadaInicio': {
         this.arranjos = new Map();
+        this.palpite = null;
         this.vaga = null;
         this.nova = null;
         this.selecionada = null;
@@ -615,6 +713,11 @@ export class UICacheta extends MesaBase {
         }
         this.modo = 'espera';
         this.render();
+        if (this.palpite && this.palpite.alvo >= 0) {
+          const certo = this.palpite.alvo === e.vencedor;
+          this.toast(certo ? '🔮 Acertou o palpite!' : 'Errou o palpite', 1600);
+          await esperar(900);
+        }
         await this.resumoRodada(e, partida);
         if (!this.online && this.humanos.every((i) => partida.jogadores[i].eliminado) && partida.ativos().length > 1) {
           throw new FimDosHumanos();

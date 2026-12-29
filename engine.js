@@ -254,7 +254,19 @@ export class Partida {
     return null;
   }
 
-  // Tudo o que o jogador `i` pode saber agora. Nunca inclui mãos alheias nem o monte.
+  // Quem correu ou foi eliminado assiste: vê as mãos de quem está na rodada.
+  // Para quem ainda joga, devolve null.
+  maosVistasPor(i) {
+    const eu = this.jogadores[i];
+    const assiste = (this.fase === 'jogo' || this.fase === 'fimRodada') && (eu.eliminado || eu.decisao === 'correr');
+    if (!assiste) return null;
+    return Object.fromEntries(
+      this.jogadores.filter((p) => p.indice !== i && p.decisao === 'jogar').map((p) => [p.indice, p.mao.slice()])
+    );
+  }
+
+  // Tudo o que o jogador `i` pode saber agora. Nunca inclui o monte; mãos
+  // alheias, só para quem está de fora (maosVistas).
   visaoDe(i) {
     const eu = this.jogadores[i];
     return {
@@ -263,6 +275,7 @@ export class Partida {
       lixoTopo: this.lixo.length ? this.lixo[this.lixo.length - 1] : null,
       tamanhoLixo: this.lixo.length,
       tamanhoMonte: this.monte.length,
+      maosVistas: this.maosVistasPor(i),
       rodada: this.rodada,
       dealer: this.dealer,
       vez: this.vez,

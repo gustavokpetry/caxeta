@@ -249,7 +249,7 @@ export class UICanastra extends MesaBase {
         cls: v.vez !== null && v.jogadores[v.vez] && v.jogadores[v.vez].time === t ? 'vez' : '',
         extra: v.times[t].pegouMorto ? ' <small class="lapis">morto</small>' : '',
       })),
-      v.numeroMao ? `mão ${v.numeroMao} · até 3000` : ''
+      v.numeroMao ? `mão ${v.numeroMao} · até ${v.opcoes.meta}` : ''
     );
   }
 

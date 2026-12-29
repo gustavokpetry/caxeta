@@ -20,6 +20,22 @@ const TEMPO_PAPEL = 2500;
 const CHAVE_IMAGENS = 'cartas.imagens';
 const MAX_IMAGENS = 8;
 const MAX_IMAGEM = 110000;
+// Coisas para tacar: sujam a tela de quem foi acertado e escorrem.
+export const OBJETOS = {
+  tomate: { emoji: '🍅', nome: 'Tomate' },
+  torta: { emoji: '🥧', nome: 'Torta' },
+  ovo: { emoji: '🥚', nome: 'Ovo' },
+  chinelo: { emoji: '🩴', nome: 'Chinelo' },
+};
+const borrao = (cor, luz) =>
+  `<path fill="${cor}" d="M100 18c22-6 30 14 50 12s34 20 28 38 14 22 10 40-24 22-26 40-28 28-46 20-22 12-40 6-20-22-36-28-24-22-16-38-10-28 2-44 26-10 36-24 18-17 38-22z"/><path fill="${cor}" d="M60 150c4 30-4 60 4 88 3 12 14 12 16 0 5-26-3-52 4-84zM118 160c2 22-3 44 2 62 3 9 11 9 13 0 4-20-2-40 3-64zM150 140c3 40-5 70 2 108 3 12 12 12 14 0 5-36-2-68 2-112z"/><path fill="${luz}" opacity=".6" d="M70 52c14-14 34-16 46-8-18 0-30 6-40 20-6 6-12-4-6-12z"/>`;
+const MANCHAS = {
+  tomate: `${borrao('#d32719', '#ff9a80')}<g fill="#ffd9a0"><ellipse cx="80" cy="90" rx="5" ry="8" transform="rotate(20 80 90)"/><ellipse cx="118" cy="76" rx="5" ry="8" transform="rotate(-30 118 76)"/><ellipse cx="130" cy="118" rx="5" ry="8"/><ellipse cx="92" cy="128" rx="5" ry="8" transform="rotate(60 92 128)"/></g>`,
+  torta: `${borrao('#fff6e3', '#ffffff')}<path fill="#c98a45" d="M62 70c20-18 56-20 78-2l-8 22c-18-12-44-12-62 0z"/><g fill="#d32a4a"><circle cx="86" cy="112" r="10"/><circle cx="122" cy="104" r="9"/><circle cx="108" cy="136" r="8"/></g>`,
+  ovo: `${borrao('#fffdf4', '#ffffff')}<circle cx="104" cy="98" r="34" fill="#ffb300"/><circle cx="94" cy="86" r="9" fill="#ffe08a"/><g fill="#f3e3cc" stroke="#d8c3a4" stroke-width="2"><path d="M44 60l16-14 10 18z"/><path d="M150 124l20-6-4 20z"/></g>`,
+  chinelo: `<g fill="none" stroke="#e8f4ff" stroke-width="3" opacity=".9"><path d="M100 120L20 40M100 120L186 26M100 120L10 160M100 120L194 170M100 120L90 6M100 120L120 250M52 72l-6 40M150 66l30 30M60 136l10 50M150 144l-4 50"/></g><g transform="rotate(24 100 130)"><path d="M70 60c0-34 60-34 60 0 0 26-8 40-6 70 3 40 2 76-24 76s-27-36-24-76c2-30-6-44-6-70z" fill="#1f77b8"/><path d="M76 62c0-26 48-26 48 0 0 24-7 40-5 68 3 38 1 66-19 66s-22-28-19-66c2-28-5-44-5-68z" fill="#f5f0e0"/><path d="M100 72C84 84 76 104 74 124M100 72c16 12 24 32 26 52" stroke="#f2b01e" stroke-width="9" fill="none" stroke-linecap="round"/><circle cx="100" cy="72" r="6" fill="#c8321f"/></g>`,
+};
+const TEMPO_MANCHA = 3200;
 const CHAVE_SONS = 'cartas.sons';
 const CHAVE_MUDO = 'cartas.mudo';
 
@@ -68,6 +84,11 @@ function ruido(ctx, dest, { t = 0, d = 0.2, f = 1000, q = 0.7, tipo = 'bandpass'
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + d);
   s.connect(b).connect(g).connect(dest);
   s.start(t0);
+}
+
+// Goles de cerveja: "glub" descendo.
+export function tocarGole(ctx, dest) {
+  [0, 0.17, 0.35].forEach((t, i) => nota(ctx, dest, { f: 210 - i * 22, ate: 430 - i * 40, t, d: 0.12, v: 0.3 }));
 }
 
 export const SONS = {
@@ -219,8 +240,19 @@ export function validarSocial(m) {
     const texto = typeof m.texto === 'string' ? m.texto.trim().slice(0, 200) : '';
     return texto ? { tipo: 'chat', texto } : null;
   }
-  if (m.tipo === 'corrida') {
-    return Number.isInteger(m.pontos) && m.pontos >= 0 && m.pontos < 1e6 ? { tipo: 'corrida', pontos: m.pontos } : null;
+  if (m.tipo === 'corrida' || m.tipo === 'sinuca' || m.tipo === 'cerveja') {
+    return Number.isInteger(m.pontos) && m.pontos >= 0 && m.pontos < 1e6 ? { tipo: m.tipo, pontos: m.pontos } : null;
+  }
+  if (m.tipo === 'objeto' || m.tipo === 'palpite' || m.tipo === 'duelo') {
+    if (!Number.isInteger(m.para) || m.para < 0 || m.para > 5) return null;
+    if (m.tipo === 'palpite') return { tipo: 'palpite', para: m.para };
+    if (m.tipo === 'objeto') return Object.hasOwn(OBJETOS, m.obj) ? { tipo: 'objeto', para: m.para, obj: m.obj } : null;
+    const r = { tipo: 'duelo', para: m.para, acao: m.acao };
+    if (['convite', 'aceita', 'recusa', 'sair', 'venci'].includes(m.acao)) return r;
+    const int = (n, a, b) => Number.isInteger(n) && n >= a && n <= b;
+    if (m.acao !== 'tacada' || !int(m.a, -4000, 4000) || !int(m.f, 1, 1000) || !int(m.n, 0, 7) || !Array.isArray(m.e) || !m.e.length || m.e.length > 8) return null;
+    if (!m.e.every((b) => Array.isArray(b) && int(b[0], 0, 7) && int(b[1], 0, 3000) && int(b[2], 0, 1400))) return null;
+    return { ...r, a: m.a, f: m.f, n: m.n, c: !!m.c, e: m.e.map((b) => b.slice(0, 3)) };
   }
   if (m.tipo === 'papel') {
     if (!Number.isInteger(m.para) || m.para < 0 || m.para > 5) return null;
@@ -250,7 +282,7 @@ export function validarSocial(m) {
 }
 
 // Evita enxurrada: intervalo mínimo entre mensagens do mesmo tipo.
-const INTERVALO = { emoji: 350, chat: 400, som: 1500, papel: 4000, corrida: 800 };
+const INTERVALO = { emoji: 350, chat: 400, som: 1500, papel: 4000, corrida: 800, sinuca: 800, cerveja: 800, objeto: 2500, palpite: 500, duelo: 0 };
 export class Limite {
   constructor(folga = 1) {
     this.folga = folga;
@@ -270,7 +302,10 @@ export class Limite {
 export class Social {
   // enviar(msg): manda aos outros. rectDe(assento): onde a pessoa está na mesa.
   // alvos(): pessoas na partida em quem dá para tacar papel. euSou(assento): sou eu?
-  constructor({ nome, enviar, rectDe, alvos, euSou }) {
+  constructor({ nome, enviar, rectDe, alvos, euSou, aoCerveja, aoDuelo }) {
+    this.aoDuelo = aoDuelo;
+    this.municao = 'papel';
+    this.aoCerveja = aoCerveja;
     this.alvos = alvos;
     this.euSou = euSou;
     this.desenho = [];
@@ -302,7 +337,7 @@ export class Social {
       <div class="social-barra">
         <button class="icone" data-aba="chat" aria-label="Chat">💬<span class="bolinha" hidden></span></button>
         <button class="icone" data-aba="reacoes" aria-label="Emojis e sons">😄</button>
-        <button class="icone" data-aba="papel" aria-label="Desenhar e tacar papel">✏️</button>
+        <button class="icone" data-aba="papel" aria-label="Tacar algo em alguém">🍅</button>
       </div>
       <section class="social-painel" data-painel="chat" hidden>
         <div class="chat-lista"><p class="chat-vazio">Nenhuma mensagem ainda.</p></div>
@@ -322,6 +357,8 @@ export class Social {
         <p class="social-aviso" role="status"></p>
       </section>
       <section class="social-painel painel-papel" data-painel="papel" hidden>
+        <div class="municao">${[['papel', '✏️', 'Papel'], ...Object.entries(OBJETOS).map(([id, o]) => [id, o.emoji, o.nome])].map(([id, e, n]) => `<button data-municao="${id}"><i>${e}</i>${n}</button>`).join('')}</div>
+        <div class="tiro" hidden></div>
         <canvas class="folha" width="${PAPEL_L * 2}" height="${PAPEL_A * 2}"></canvas>
         <div class="papel-lado">
           <div class="canetas">${CORES.map((c, i) => `<button data-cor="${i}" style="--c:${c}" aria-label="Cor ${i + 1}"></button>`).join('')}</div>
@@ -414,7 +451,7 @@ export class Social {
 
   mandar(bruta) {
     const m = validarSocial(bruta);
-    if (!m || !this.limite.pode(m.tipo)) return false;
+    if (!m || (INTERVALO[m.tipo] && !this.limite.pode(m.tipo))) return false;
     this.enviar(m);
     this.mostrar({ ...m, nome: this.nome, meu: true });
     return true;
@@ -439,7 +476,18 @@ export class Social {
       }
     } else if (m.tipo === 'corrida') {
       if (!m.meu) this.balao(m, `🏃 ${m.pontos}`, 'fala', 2000);
-    } else if (m.tipo === 'papel') {
+    } else if (m.tipo === 'sinuca') {
+      if (!m.meu) this.balao(m, `🎱 limpou em ${m.pontos}`, 'fala', 2400);
+    } else if (m.tipo === 'cerveja') {
+      if (m.meu) return;
+      this.balao(m, '🍺', 'emoji gole', 1500);
+      this.aoCerveja(m.assento, m.pontos);
+      this.tocar('gole');
+    } else if (m.tipo === 'palpite') {
+      if (!m.meu) this.balao(m, '🔮 palpitou', 'fala', 1600);
+    } else if (m.tipo === 'duelo') {
+      if (!m.meu && this.euSou(m.para)) this.aoDuelo(m);
+    } else if (m.tipo === 'papel' || m.tipo === 'objeto') {
       this.voarPapel(m);
     } else if (m.tipo === 'emoji') {
       this.balao(m, m.emoji, 'emoji', 2200);
@@ -517,6 +565,14 @@ export class Social {
       for (const b of this.el.querySelectorAll('[data-cor]')) b.classList.toggle('ativo', Number(b.dataset.cor) === this.cor);
     };
     marcar();
+    this.$('.municao').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-municao]');
+      if (!b) return;
+      this.municao = b.dataset.municao;
+      this.aviso('');
+      this.desenharMunicao();
+    });
+    this.desenharMunicao();
     this.$('.papel-lado').addEventListener('click', (ev) => {
       const b = ev.target.closest('button');
       if (!b) return;
@@ -604,7 +660,22 @@ export class Social {
       : '<p class="chat-vazio">Só durante a partida, em outra pessoa da sala.</p>';
   }
 
+  desenharMunicao() {
+    const papel = this.municao === 'papel';
+    this.$('.painel-papel').classList.toggle('so-objeto', !papel);
+    for (const b of this.el.querySelectorAll('[data-municao]')) b.classList.toggle('ativo', b.dataset.municao === this.municao);
+    const t = this.$('.tiro');
+    t.hidden = papel;
+    if (!papel) t.textContent = OBJETOS[this.municao].emoji;
+  }
+
   tacar(para) {
+    if (this.municao !== 'papel') {
+      if (!this.alvos().some((p) => p.assento === para)) return this.desenharAlvos();
+      if (!this.mandar({ tipo: 'objeto', para, obj: this.municao })) return this.aviso('Calma, recarregando…');
+      this.abrir(null);
+      return;
+    }
     if (!this.desenho.length && !this.imagem) return this.aviso('Desenhe algo ou escolha uma imagem.');
     if (!this.alvos().some((p) => p.assento === para)) return this.desenharAlvos();
     const papel = { tipo: 'papel', para };
@@ -625,7 +696,8 @@ export class Social {
     const para = this.rectDe(m.para);
     if (de && para) {
       const b = document.createElement('div');
-      b.className = 'bolinha-papel';
+      b.className = m.obj ? 'objeto-voando' : 'bolinha-papel';
+      if (m.obj) b.textContent = OBJETOS[m.obj].emoji;
       this.$('.social-flutua').appendChild(b);
       const c = (r) => [r.left + r.width / 2 - b.offsetWidth / 2, r.top + r.height / 2 - b.offsetHeight / 2];
       const [x0, y0] = c(de);
@@ -642,6 +714,13 @@ export class Social {
         )
         .finished.catch(() => {});
       b.remove();
+    }
+    if (m.obj) {
+      if (this.fechado) return;
+      this.tocar('splash');
+      if (this.euSou(m.para)) this.sujar(m.obj);
+      else if (para) this.balao({ assento: m.para, nome: '' }, '💥', 'emoji', 700);
+      return;
     }
     if (!(m.desenho || m.imagem) || !this.euSou(m.para)) return;
     let img = null;
@@ -662,6 +741,19 @@ export class Social {
     this.$('.colados').replaceChildren(p);
     vibrar(120);
     setTimeout(() => p.remove(), TEMPO_PAPEL);
+  }
+
+  // A mancha bate na tela, escorre e some. Não bloqueia os toques.
+  sujar(obj) {
+    const p = document.createElement('div');
+    p.className = `mancha ${obj}`;
+    p.style.setProperty('--x', `${Math.round(Math.random() * 30 - 15)}vw`);
+    p.style.setProperty('--g', `${Math.round(Math.random() * 40 - 20)}deg`);
+    p.style.animationDuration = TEMPO_MANCHA + 'ms';
+    p.innerHTML = `<svg viewBox="0 0 200 260">${MANCHAS[obj]}</svg>`;
+    this.$('.colados').appendChild(p);
+    vibrar([140, 40, 60]);
+    setTimeout(() => p.remove(), TEMPO_MANCHA);
   }
 
   // --- Som ------------------------------------------------------------------
@@ -691,7 +783,13 @@ export class Social {
     this.tocando.add(parar);
     fim = setTimeout(parar, (DURACAO_MAX + 0.5) * 1000);
     try {
-      if (SONS[id]) {
+      if (id === 'splash') {
+        ruido(ctx, g, { d: 0.35, f: 900, tipo: 'lowpass', v: 0.9 });
+        nota(ctx, g, { f: 260, ate: 70, d: 0.18, v: 0.5 });
+      } else if (id === 'gole') {
+        g.gain.value = 0.5;
+        tocarGole(ctx, g);
+      } else if (SONS[id]) {
         g.gain.value = 0.7 * (SONS[id].vol || 1);
         SONS[id].tocar(ctx, g);
       } else if (dados) {

@@ -1,8 +1,9 @@
-// comum.js — peças da interface usadas pelos três jogos: cartas, mesa com
+// comum.js — peças da interface usadas por todos os jogos: cartas, mesa com
 // jogadores em volta, cartas voando, placar em papel, vez de várias pessoas
 // no mesmo aparelho (com tela de bloqueio), modais.
-import { NOME_VALOR, SIMBOLO_NAIPE } from './engine.js';
-import { NOMES_NIVEL } from './bots.js';
+import { NOME_VALOR } from './engine.js';
+import { naipe, figura, avatar } from './arte.js';
+import { Cerveja } from './cerveja.js';
 
 export const esperar = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 export const esc = (t) => String(t).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
@@ -32,12 +33,12 @@ export class FimDosHumanos extends Error {
 export function htmlCarta(c, classes = '', estilo = '') {
   const st = estilo ? ` style="${estilo}"` : '';
   if (c.coringa) {
-    return `<div class="carta coringa ${classes}" data-id="${c.id}"${st}><span class="canto">★</span><span class="centro">★</span><span class="faixa">CORINGA</span></div>`;
+    return `<div class="carta coringa ${classes}" data-id="${c.id}"${st}><span class="canto">★</span><span class="centro">${naipe('X')}</span><span class="faixa">CORINGA</span></div>`;
   }
   const v = NOME_VALOR[c.valor] || c.valor;
-  const s = SIMBOLO_NAIPE[c.naipe];
+  const s = naipe(c.naipe);
   const cor = c.naipe === 'C' || c.naipe === 'O' ? 'vermelha' : '';
-  return `<div class="carta ${cor} ${classes}" data-id="${c.id}"${st}><span class="canto">${v}<br>${s}</span><span class="centro">${s}</span><span class="canto inv">${v}<br>${s}</span></div>`;
+  return `<div class="carta ${cor} ${classes}" data-id="${c.id}"${st}><span class="canto">${v}${s}</span><span class="centro ${c.valor > 10 ? 'nobre' : ''}">${c.valor > 10 ? figura(c.valor) : ''}${s}</span><span class="canto inv">${v}${s}</span></div>`;
 }
 export const htmlVerso = (classes = '', estilo = '') =>
   `<div class="carta verso ${classes}"${estilo ? ` style="${estilo}"` : ''}></div>`;
@@ -72,6 +73,7 @@ export class MesaBase {
     this.furando = new Set();
     this.historico = [];
     this.cwBase = 64;
+    this.fotos = new Map(); // lugar -> foto de quem está online
     this.regras = '';
   }
 
@@ -145,6 +147,7 @@ export class MesaBase {
         <div class="cantos">
           <button class="icone" id="sair" aria-label="Sair">✕</button>
           <div class="cantos-dir">
+            <button class="icone cerveja" id="cerveja"></button>
             <button class="icone so-retrato" id="abrir-placar" aria-label="Placar">📝</button>
             <button class="icone" id="ver-regras" aria-label="Regras">?</button>
           </div>
@@ -175,6 +178,14 @@ export class MesaBase {
         aoSair();
       }
     });
+    if (this.cerveja) this.cerveja.fechar();
+    this.copos = new Map(); // lugar -> cervejas que cada amigo já terminou
+    this.cerveja = new Cerveja({
+      botao: this.$('#cerveja'),
+      camada: this.$('#voo'),
+      mesa: this.$('#mesa'),
+      aoBeber: (n) => this.aoBeber && this.aoBeber(n),
+    });
     this.$('#ver-regras').addEventListener('click', () => mostrarRegras(this.$('#camada'), this.regras));
     this.$('#abrir-placar').addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -187,6 +198,13 @@ export class MesaBase {
 
   nome(i) {
     return this.partida ? this.partida.jogadores[i].nome : '';
+  }
+
+  marcarCopos(i, n) {
+    if (!this.copos || !n) return;
+    this.copos.set(i, n);
+    const el = this.$(`.assento[data-i="${i}"] .copos`);
+    if (el) el.textContent = `🍺${n}`;
   }
 
   ehHumano(i) {
@@ -221,7 +239,7 @@ export class MesaBase {
           pos = `left:${W / 2 + rx * Math.cos(a)}px;top:${H / 2 - ry * Math.sin(a)}px`;
         }
         const qtd = Math.min(d.cartas, 14);
-        const leque = Array.from({ length: qtd }, (_, j) => {
+        const leque = d.abertas ? this.lequeAberto(d.abertas, cwm, this.assentosEmLinha ? null : W / 2 + rx * Math.cos((angulos[k] * Math.PI) / 180), W) : Array.from({ length: qtd }, (_, j) => {
           const mm = j - (qtd - 1) / 2;
           return htmlVerso('', `transform: translateX(${mm * cwm * 0.2}px) rotate(${mm * 5}deg)`);
         }).join('');
@@ -229,8 +247,24 @@ export class MesaBase {
         const cls = [d.fora ? 'fora' : '', d.vez ? 'vez' : '', d.classe || ''].join(' ');
         return `<div class="assento ${cls}" data-i="${i}" style="${pos}">
           <div class="leque">${leque}</div>
-          <div class="placa">${v.dealer === i ? '<span class="dealer">D</span>' : ''}<span class="nome">${esc(p.nome)}</span>${nivel ? `<span class="nivel n${nivel}">${NOMES_NIVEL[nivel]}</span>` : ''}${d.extra || ''}</div>
+          <div class="placa">${avatar(p.nome, this.fotos.get(i), nivel)}${v.dealer === i ? '<span class="dealer">D</span>' : ''}<span class="nome">${esc(p.nome)}</span><span class="copos">${this.copos.has(i) ? `🍺${this.copos.get(i)}` : ''}</span>${d.extra || ''}</div>
         </div>`;
+      })
+      .join('');
+  }
+
+  // Mão à mostra: cartas pequenas, só com valor e naipe bem legíveis.
+  // abertas: [{ carta, pronto }]
+  // x: centro do lugar na mesa de largura W, para a mão não sair da tela.
+  lequeAberto(abertas, cwm, x = null, W = 0) {
+    const n = abertas.length;
+    const meia = ((n - 1) * cwm * 0.45 + cwm) / 2;
+    const desvio = x === null ? 0 : Math.max(meia - x, Math.min(W - meia - x, 0));
+    return abertas
+      .map(({ carta: c, pronto }, j) => {
+        const cor = c.coringa ? 'coringa' : c.naipe === 'C' || c.naipe === 'O' ? 'vermelha' : '';
+        const rosto = c.coringa ? '★' : `${NOME_VALOR[c.valor] || c.valor}${naipe(c.naipe)}`;
+        return `<div class="carta aberta ${cor} ${pronto ? 'pronta' : ''}" style="transform: translateX(${desvio + (j - (n - 1) / 2) * cwm * 0.45}px)"><span${c.valor === 10 ? ' class="dez"' : ''}>${rosto}</span></div>`;
       })
       .join('');
   }
@@ -599,6 +633,7 @@ export class MesaBase {
   }
 
   cancelar() {
+    if (this.cerveja) this.cerveja.fechar();
     this.desligarRelogio();
     const pendentes = [this.atual, ...this.fila].filter(Boolean);
     this.atual = null;

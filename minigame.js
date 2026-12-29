@@ -13,7 +13,7 @@ export class Corrida {
     this.pausado = pausado;
     this.aoPontuar = aoPontuar;
     this.canvas = document.createElement('canvas');
-    this.canvas.className = 'corrida';
+    this.canvas.className = 'mini-tela corrida';
     this.canvas.setAttribute('aria-label', 'Minigame: toque para pular');
     area.replaceChildren(this.canvas);
     try {

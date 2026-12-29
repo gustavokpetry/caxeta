@@ -5,8 +5,11 @@
 // Cada convidado recebe apenas a própria visão do jogo e os eventos públicos.
 import { alvoDoPasse } from './copas.js';
 import { validarSocial, Limite } from './social.js';
+import { validarFoto } from './arte.js';
 
 const PREFIXO = 'cartas-gkp-';
+// Aumente quando a conversa entre os aparelhos mudar: versões diferentes não jogam juntas.
+export const VERSAO_REDE = 9;
 const LETRAS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 export function gerarCodigo() {
@@ -118,6 +121,9 @@ export class Sala {
     this.convidados = []; // { conn, nome, ativo }
     this.aoMudar = () => {};
     this.aoSocial = () => {};
+    this.remotos = []; // lugares de convidados na partida em andamento
+    this.foto = '';
+    this.lobbyExtra = {};
     this.assento = null; // lugar do anfitrião na mesa, durante uma partida
     this.sons = new Map(); // sons próprios já recebidos dos convidados
   }
@@ -130,6 +136,7 @@ export class Sala {
   repassar(m, menos) {
     for (const c of this.ativos()) {
       if (c === menos) continue;
+      if (m.tipo === 'duelo' && !(c.jogando && c.assento === m.para)) continue; // só para o adversário
       try {
         // O conteúdo do papel só vai para quem foi acertado.
         const { desenho, imagem, ...resto } = m;
@@ -152,7 +159,8 @@ export class Sala {
       if (!m.dados) return;
     }
     if (m.tipo === 'papel' && (!(m.desenho || m.imagem) || !c.jogando || m.para === c.assento)) return;
-    if (!c.limite.pode(m.tipo)) return;
+    if (['objeto', 'palpite', 'duelo'].includes(m.tipo) && (!c.jogando || m.para === c.assento)) return;
+    if (m.tipo !== 'duelo' && !c.limite.pode(m.tipo)) return;
     const pronta = { ...m, nome: c.nome, assento: c.jogando ? c.assento : null };
     this.repassar(pronta, c);
     this.aoSocial(pronta);
@@ -229,14 +237,30 @@ export class Sala {
         return;
       }
       if (msg && msg.t === 'oi') {
+        if (convidado.ativo) return;
+        if (msg.v !== VERSAO_REDE) {
+          conn.send({ t: 'versao' });
+          setTimeout(() => conn.close(), 300);
+          return;
+        }
+        convidado.chave = String(msg.chave || '').slice(0, 40);
+        // A mesma pessoa voltando: a conexão antiga sai de cena.
+        const velho = convidado.chave && this.convidados.find((c) => c.chave === convidado.chave);
+        if (velho) this.remover(velho);
         if (this.convidados.filter((c) => c.ativo).length >= 5) {
           conn.send({ t: 'cheia' });
           setTimeout(() => conn.close(), 300);
           return;
         }
-        convidado.nome = String(msg.nome || 'Amigo').slice(0, 12);
+        convidado.nome = this.nomeLivre(String(msg.nome || 'Amigo').trim().slice(0, 12) || 'Amigo');
+        convidado.foto = validarFoto(msg.foto) ? msg.foto : '';
         convidado.ativo = true;
         this.convidados.push(convidado);
+        const lugar = convidado.chave && this.remotos.find((r) => r.chave === convidado.chave);
+        if (lugar) {
+          lugar.retomar(convidado);
+          return;
+        }
         this.enviarLobby();
         this.aoMudar();
         return;
@@ -250,9 +274,20 @@ export class Sala {
     return this.convidados.filter((c) => c.ativo);
   }
 
-  enviarLobby(resumo = '') {
-    const nomes = [this.nome, ...this.ativos().map((c) => c.nome)];
-    for (const c of this.ativos()) c.conn.send({ t: 'lobby', nomes, resumo });
+  // Dois nomes iguais confundiriam o placar e o ranking.
+  nomeLivre(nome) {
+    const usados = new Set([this.nome, ...this.ativos().map((c) => c.nome)].map((n) => n.toLowerCase()));
+    if (!usados.has(nome.toLowerCase())) return nome;
+    for (let k = 2; ; k++) {
+      const n = `${nome.slice(0, 10)} ${k}`;
+      if (!usados.has(n.toLowerCase())) return n;
+    }
+  }
+
+  enviarLobby(resumo = null) {
+    if (resumo !== null) this.resumo = resumo;
+    const pessoas = [{ nome: this.nome, foto: this.foto }, ...this.ativos().map((c) => ({ nome: c.nome, foto: c.foto }))];
+    for (const c of this.ativos()) if (!c.jogando) c.conn.send({ t: 'lobby', pessoas, resumo: this.resumo || '', ...this.lobbyExtra });
   }
 
   fechar() {
@@ -284,6 +319,8 @@ export class AgenteRemoto {
   constructor(convidado, assento, criarSubstituto, aoSair) {
     this.c = convidado;
     this.assento = assento;
+    this.chave = convidado.chave;
+    this.nome = convidado.nome;
     this.n = 0;
     this.pendentes = new Map();
     this.substituto = null;
@@ -299,13 +336,27 @@ export class AgenteRemoto {
         }
       }
     };
-    convidado.ouvintes.add(this.ouvinte);
-    convidado.jogando = true;
-    convidado.assento = assento;
-    // Repassa os métodos da interface de jogador (Cacheta, Copas e Canastra).
-    for (const metodo of ['decidirJogarOuCorrer', 'escolherCompra', 'escolherDescarte', 'quererFurar', 'escolherPasse', 'escolherCarta', 'escolherAcao']) {
+    this.ligar(convidado);
+    // Repassa os métodos da interface de jogador de todos os jogos.
+    for (const metodo of ['decidirJogarOuCorrer', 'escolherCompra', 'escolherDescarte', 'quererFurar', 'escolherPasse', 'escolherCarta', 'escolherAcao', 'escolherTruco', 'responderTruco', 'decidirOnze']) {
       this[metodo] = (v, sinal) => this.pedir(metodo, v, sinal);
     }
+  }
+
+  ligar(convidado) {
+    this.c = convidado;
+    convidado.ouvintes.add(this.ouvinte);
+    convidado.jogando = true;
+    convidado.assento = this.assento;
+  }
+
+  // A pessoa voltou: recebe a partida como está e o bot devolve o lugar.
+  // Uma jogada que o bot já estava pensando ainda é dele.
+  retomar(convidado) {
+    convidado.nome = this.nome;
+    this.ligar(convidado);
+    this.substituto = null;
+    this.aoVoltar(this);
   }
 
   assumirBot() {
@@ -363,8 +414,10 @@ export class AgenteRemoto {
 // Convidado
 // ---------------------------------------------------------------------------
 export class Convidado {
-  constructor(nome) {
+  constructor(nome, { foto = '', chave = '' } = {}) {
     this.nome = nome;
+    this.foto = foto;
+    this.chave = chave;
     this.peer = null;
     this.conn = null;
     this.aoMensagem = () => {};
@@ -413,7 +466,7 @@ export class Convidado {
       this.aoMensagem(msg);
     });
     bruta.on('close', () => this.cair());
-    this.conn.send({ t: 'oi', nome: this.nome });
+    this.conn.send({ t: 'oi', v: VERSAO_REDE, nome: this.nome, foto: this.foto, chave: this.chave });
     // Sinal de vida nos dois sentidos: o anfitrião também responde.
     this.pulso = setInterval(() => {
       this.enviar({ t: 'pulso' });

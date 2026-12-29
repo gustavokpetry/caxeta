@@ -12,6 +12,7 @@ import {
 } from './engine.js';
 import { avaliarMao, organizarEmTrios, ordenarGrupo, valeCoringa, criarBot } from './bots.js';
 import { PartidaCopas, criarBotCopas, cartasValidas, vencedorDaVaza, criarBaralhoCopas } from './copas.js';
+import { PartidaTruco, criarBotTruco, manilhaDe, forcaTruco, resultadoVaza, vencedorDaMao, criarBaralhoTruco } from './truco.js';
 import { PartidaCanastra, criarBotCanastra, analisarJogo } from './canastra.js';
 
 // Cartas por texto: "7C" = 7 de copas, "AE" = Ás de espadas, "10O", "KP", "X" = coringa.
@@ -269,6 +270,34 @@ export async function rodarTestes(relatar) {
     checar('Bots', '6 partidas só de bots (fácil, médio e difícil) terminam', erros === 0, `${rodadas} rodadas`);
   }
 
+  // --- Quem vê as mãos ---------------------------------------------------------
+  {
+    let vazou = false;
+    let certo = true;
+    let vistas = 0;
+    const partida = new Partida({
+      jogadores: [0, 1, 2, 3].map((i) => {
+        const bot = criarBot(1, { rng: criarRng(i + 9), escalaTempo: 0, escalaReacao: 0.01 });
+        return { nome: `J${i}`, agente: Object.assign(bot, { decidirJogarOuCorrer: (v) => (v.jogadores[i].pontos <= 1 || (v.rodada + i) % 3 ? 'jogar' : 'correr') }) };
+      }),
+      rng: criarRng(21),
+      opcoes: { janelaFurarMs: 30 },
+      aoEvento: (e, p) => {
+        for (const j of p.jogadores) {
+          const m = p.visaoDe(j.indice).maosVistas;
+          const fora = j.eliminado || j.decisao === 'correr';
+          if (!m) continue;
+          vistas++;
+          if (!fora || p.fase === 'decisao') vazou = true;
+          for (const [k, mao] of Object.entries(m)) if (p.jogadores[k].decisao !== 'jogar' || mao.length !== p.jogadores[k].mao.length) certo = false;
+        }
+      },
+    });
+    await partida.jogar();
+    checar('Assistir', 'quem está jogando nunca recebe a mão dos outros', !vazou);
+    checar('Assistir', 'quem está de fora vê só as mãos da rodada', certo && vistas > 0, `${vistas} visões`);
+  }
+
   // --- Simulação de partidas completas ------------------------------------
   const resumo = await simular(24);
   checar('Simulação', `${resumo.partidas} partidas terminaram`, resumo.erros.length === 0, resumo.erros.slice(0, 3).join(' | '));
@@ -370,6 +399,60 @@ export async function rodarTestes(relatar) {
     checar('Canastra', '6 partidas de bots (1x1 e duplas) terminam em 3000', !erro, erro || '');
     checar('Canastra', 'nenhuma carta some (108 sempre)', cartasOk);
     checar('Canastra', 'todos os jogos na mesa são válidos', jogosOk);
+  }
+
+  // --- Truco -------------------------------------------------------------------
+  checar('Truco', 'baralho de 40 cartas, sem 8, 9 e 10', criarBaralhoTruco().length === 40 && !criarBaralhoTruco().some((x) => x.valor >= 8 && x.valor <= 10));
+  checar('Truco', 'manilha: vira 7 dá Q, vira K dá A, vira 3 dá 4', manilhaDe(c('7C')) === 12 && manilhaDe(c('KC')) === 1 && manilhaDe(c('3C')) === 4);
+  {
+    const ord = cs('4P 5P 6P 7P QP JP KP AP 2P 3P').map((x) => forcaTruco(x, 99));
+    checar('Truco', 'ordem 4 5 6 7 Q J K A 2 3', ord.every((f, i) => i === 0 || f > ord[i - 1]));
+    const man = cs('6O 6E 6C 6P').map((x) => forcaTruco(x, 6));
+    checar('Truco', 'manilhas: ouros < espadas < copas < paus, acima do 3', man.every((f, i) => i === 0 || f > man[i - 1]) && man[0] > forcaTruco(c('3P'), 6));
+    const v = (t) => t.split(' ').map((x, i) => ({ jogador: i, carta: c(x) }));
+    const time = (j) => j % 2;
+    checar('Truco', 'empate entre adversários / parceiros não empatam', resultadoVaza(v('3C 3E'), 6, time).time === null && resultadoVaza(v('3C 4E 3E 5P'), 6, time).time === 0);
+  }
+  for (const [vz, esperado, nome] of [
+    [[0, 1], null, 'uma vaza para cada: segue'],
+    [[0, 1, 1], 1, '2 de 3'],
+    [[null, 1], 1, 'empatou a 1ª: vale a 2ª'],
+    [[0, null], 0, 'empatou a 2ª: vale a 1ª'],
+    [[0, 1, null], 0, 'empatou a 3ª: vale a 1ª'],
+    [[null, null, 1], 1, 'duas empatadas: vale a 3ª'],
+    [[null, null, null], 'nada', 'tudo empatado: ninguém'],
+  ]) checar('Truco', nome, vencedorDaMao(vz) === esperado);
+  {
+    // Pedido, aumento e corrida: quem corre entrega o que já estava valendo.
+    let pediu = false;
+    const fim = [];
+    const a = { decidirOnze: () => 'correr', responderTruco: () => 'aceitar', escolherTruco: (v) => (v.podePedir && !pediu ? ((pediu = true), { tipo: 'truco' }) : { tipo: 'carta', id: v.mao[0].id }) };
+    const b = { decidirOnze: () => 'correr', responderTruco: (v) => (v.pedido.valor === 3 ? 'aumentar' : 'correr'), escolherTruco: (v) => ({ tipo: 'carta', id: v.mao[0].id }) };
+    const c2 = { ...a, responderTruco: () => 'correr' };
+    const p = new PartidaTruco({ jogadores: [{ nome: 'A', agente: c2 }, { nome: 'B', agente: b }], rng: criarRng(5), aoEvento: (e) => { if (e.tipo === 'maoFim') { fim.push(e); throw new Error('PARAR'); } } });
+    try { await p.jogar(); } catch (err) { if (err.message !== 'PARAR') throw err; }
+    checar('Truco', 'pediu 3, ouviu 6 e correu: o outro leva 3', fim[0].motivo === 'correu' && fim[0].valor === 3 && fim[0].time === 1);
+  }
+  {
+    let erro = null;
+    let onzeErrado = false;
+    for (let s2 = 0; s2 < 12; s2++) {
+      const rng = criarRng(500 + s2);
+      const n = s2 % 2 ? 4 : 2;
+      try {
+        const p = new PartidaTruco({
+          jogadores: Array.from({ length: n }, (_, i) => ({ nome: `B${i}`, agente: criarBotTruco(1 + ((i + s2) % 3), { rng, escalaTempo: 0 }) })),
+          rng,
+          aoEvento: (e, pt) => { if (e.tipo === 'truco' && pt.times.some((t) => t.pontos === 11)) onzeErrado = true; },
+        });
+        await p.jogar();
+        if (Math.max(...p.times.map((t) => t.pontos)) !== 12) erro = 'não terminou em 12';
+      } catch (err) {
+        erro = err.message;
+      }
+    }
+    checar('Truco', '12 partidas de bots terminam em 12', !erro, erro || '');
+    checar('Truco', 'ninguém pede truco com alguém em 11', !onzeErrado);
   }
 
   return { total, falhas };

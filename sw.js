@@ -1,6 +1,6 @@
 // sw.js — service worker: guarda o jogo no aparelho para funcionar offline.
 // A CADA ATUALIZAÇÃO do jogo, aumente o número da versão (v1 -> v2 -> v3...).
-const VERSAO = 'cacheta-v7';
+const VERSAO = 'cacheta-v9';
 
 const ARQUIVOS = [
   './',
@@ -23,12 +23,21 @@ const ARQUIVOS = [
   './online.js',
   './social.js',
   './minigame.js',
+  './sinuca.js',
+  './cerveja.js',
+  './arte.js',
+  './ranking.js',
+  './truco.js',
+  './ui-truco.js',
+  './letreiro.woff2',
+  './texto-500.woff2',
+  './texto-700.woff2',
   './peerjs.min.js',
 ];
 
 self.addEventListener('install', (evento) => {
   evento.waitUntil(
-    caches.open(VERSAO).then((cache) => cache.addAll(ARQUIVOS)).then(() => self.skipWaiting())
+    caches.open(VERSAO).then((cache) => cache.addAll(ARQUIVOS.map((a) => new Request(a, { cache: 'reload' })))).then(() => self.skipWaiting())
   );
 });
 
