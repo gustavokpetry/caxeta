@@ -7,9 +7,10 @@ import {
   ehJogo,
   encontrarBatida,
   batidaFurando,
+  batidaArrumada,
   Partida,
 } from './engine.js';
-import { avaliarMao, organizarMao, criarBot } from './bots.js';
+import { avaliarMao, organizarEmTrios, ordenarGrupo, valeCoringa, criarBot } from './bots.js';
 import { PartidaCopas, criarBotCopas, cartasValidas, vencedorDaVaza, criarBaralhoCopas } from './copas.js';
 import { PartidaCanastra, criarBotCanastra, analisarJogo } from './canastra.js';
 
@@ -105,6 +106,14 @@ export async function rodarTestes(relatar) {
   }
   checar('Batida', 'só aceita 10 cartas', encontrarBatida(cs('7C 7E 7O')) === null);
 
+  {
+    const mao = cs('4C 5C 6C 7C  9P 10P JP  2E 2O 2C');
+    const id = (...n) => n.map((k) => mao[k].id);
+    const b1 = batidaArrumada(mao, [id(1, 2, 3), id(4, 5, 6), id(7, 8, 9)]);
+    checar('Batida', 'vale a arrumação do jogador (descarta o 4♥)', b1 && b1.descarte === mao[0]);
+    checar('Batida', 'arrumação incompleta ou repetida não vale', !batidaArrumada(mao, [id(1, 2, 3)]) && !batidaArrumada(mao, [id(1, 2, 3), id(1, 2, 3), id(7, 8, 9)]));
+  }
+
   // --- Furar a vez -----------------------------------------------------------
   const mao9 = cs('7C 7E  4O 5O 6O  9P 10P JP  KC');
   checar('Furar', 'carta que completa (7♦) permite furar', !!batidaFurando(mao9, c('7O')));
@@ -192,8 +201,50 @@ export async function rodarTestes(relatar) {
   checar('Avaliação', 'coringa conta como curinga', avaliarMao(cs('7C 7E X  4O 5O 6O  9P 10P JP')).faltam === 0);
   {
     const mao = cs('KC 2E 7C 4O 9P 7E 5O 10P X QO');
-    const org = organizarMao(mao);
-    checar('Avaliação', 'Organizar mantém as mesmas cartas', org.length === 10 && mao.every((x) => org.includes(x)));
+    const org = organizarEmTrios(mao);
+    const todas = [...org.trios.flat(), ...org.soltas];
+    checar('Trios', 'Organizar mantém as mesmas cartas', todas.length === 10 && mao.every((x) => todas.includes(x)));
+  }
+  {
+    // Confere o Organizar contra uma busca independente, em mãos sorteadas.
+    const rng = criarRng(77);
+    let ruins = 0;
+    let batidasRuins = 0;
+    for (let k = 0; k < 250; k++) {
+      const bar = criarBaralho();
+      for (let i2 = bar.length - 1; i2 > 0; i2--) {
+        const j2 = Math.floor(rng() * (i2 + 1));
+        [bar[i2], bar[j2]] = [bar[j2], bar[i2]];
+      }
+      const cor = bar[0].naipe;
+      const mao = (k % 2 ? [...bar.filter((x) => x.naipe === cor).slice(0, 7), ...bar.filter((x) => x.coringa).slice(0, 2), ...bar.filter((x) => !x.coringa && x.naipe !== cor)] : bar).slice(0, 10);
+      const js = [];
+      for (let m = 1; m < 1024; m++) if (ehJogo(mao.filter((_, b) => (m >> b) & 1))) js.push(m);
+      let max = 0;
+      const rec = (ini, u, n) => {
+        max = Math.max(max, n);
+        for (let q = ini; q < js.length; q++) if (!(js[q] & u)) rec(q + 1, u | js[q], n + 1);
+      };
+      rec(0, 0, 0);
+      const prontos = organizarEmTrios(mao).trios.filter((g) => g.length >= 3 && ehJogo(g));
+      if (encontrarBatida(mao)) {
+        if (prontos.flat().length !== 9) batidasRuins++;
+      } else if (prontos.length !== max) ruins++;
+    }
+    checar('Trios', 'Organizar acha o máximo de jogos (250 mãos)', ruins === 0, `${ruins} erradas`);
+    checar('Trios', 'Organizar monta a batida quando existe', batidasRuins === 0, `${batidasRuins} erradas`);
+  }
+  for (const [t, esperado, vale] of [
+    ['X KC AC', 'X 13 1', '12C'],
+    ['QC AC X', '12 X 1', '13C'],
+    ['3C X AC', '1 X 3', '2C'],
+    ['QC KC X', '12 13 X', '1C'],
+    ['5C 6C X 8C', '5 6 X 8', '7C'],
+    ['7C 7E X', '7 7 X', '7'],
+  ]) {
+    const o = ordenarGrupo(cs(t));
+    const w = valeCoringa(o);
+    checar('Trios', `coringa no lugar certo: ${t}`, o.map((x) => (x.coringa ? 'X' : x.valor)).join(' ') === esperado && w.valor + (w.naipe || '') === vale);
   }
 
   // --- Bots jogando partidas inteiras -------------------------------------

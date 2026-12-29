@@ -1,5 +1,7 @@
 // ui.js — interface da Cacheta (estende a mesa comum).
-import { organizarMao, jogosFormados, ordenarGrupo } from './bots.js';
+import { ehJogo, motivoInvalido, NOME_VALOR, SIMBOLO_NAIPE } from './engine.js';
+import { Corrida } from './minigame.js';
+import { organizarEmTrios, ordenarGrupo, valeCoringa } from './bots.js';
 import {
   MesaBase,
   htmlCarta,
@@ -36,24 +38,45 @@ export const REGRAS_CACHETA = `
 <p>Compre do monte ou do lixo. Depois bata (9 cartas em jogos e a que sobra vai pro lixo) ou descarte uma carta.</p>
 <h3>Furar a vez</h3>
 <p>Se alguém descartar a carta que falta para você bater, aparece <b>Bater!</b> por alguns segundos. Quem tocar primeiro bate, mesmo fora da vez.</p>
+<h3>Tempo</h3>
+<p>Cada jogada tem 30 segundos (dá para desligar no menu). Se acabar: na escolha inicial você corre; na sua vez, o jogo compra do monte e descarta a carta comprada, ou bate se der.</p>
+<h3>Correu?</h3>
+<p>Enquanto a rodada segue, você joga a Corrida: toque para pular as cartas, e de novo no ar para o pulo duplo.</p>
 <h3>Controles</h3>
 <ul>
-<li>Arraste as cartas da mão para qualquer posição.</li>
+<li>Monte seus jogos nos 3 espaços pontilhados: arraste a carta, ou toque nela e depois no espaço. Cabem mais de 3 cartas em cada um.</li>
+<li>Verde: jogo pronto. Vermelho: não vale, com o motivo. Num jogo pronto, o coringa mostra que carta ele está valendo.</li>
 <li>Comprar: toque no monte/lixo ou arraste a carta para a sua mão.</li>
 <li>Descartar: arraste a carta até o lixo ou toque duas vezes nela.</li>
-<li><b>Organizar</b> junta os jogos (barra colorida embaixo) e os quase prontos.</li>
+<li><b>Organizar</b> monta os trios para você, com os jogos prontos e os quase prontos.</li>
+<li><b>Bater!</b> aparece sempre que a mão permite, mesmo sem arrumar os trios.</li>
 </ul>`;
 
+// Carta na mão; dentro de um jogo pronto, o coringa mostra que carta ele vale.
+function htmlNaMao(c, classes, vale) {
+  const html = htmlCarta(c, classes);
+  if (!c.coringa || !vale) return html;
+  return html.replace('CORINGA', `= ${NOME_VALOR[vale.valor] || vale.valor}${vale.naipe ? SIMBOLO_NAIPE[vale.naipe] : ''}`);
+}
+
 export class UICacheta extends MesaBase {
+  // Duas fileiras (trios e soltas) pedem cartas um pouco menores na tela deitada.
+  get divisores() {
+    return [6.9, 7.4];
+  }
+  get alturas() {
+    return [0.1, 0.115];
+  }
+
   iniciarMesa(partida, { humanos, niveis, escala, aoSair }) {
     this.modo = 'espera';
     this.batida = null;
-    this.ordens = new Map();
+    this.arranjos = new Map(); // jogador -> { t: [ids, ids, ids], s: ids soltas }
+    this.vaga = null; // { zona: 0..2 ou 's', idx } enquanto arrasta
     this.selecionada = null;
     this.nova = null;
     this.insercao = null;
     this.elSolto = null;
-    this.arrastando = false;
     this.distribuindo = false;
     this.lixoVisivel = [];
     this.comCoringas = partida.opcoes.coringas !== false;
@@ -67,6 +90,8 @@ export class UICacheta extends MesaBase {
       regras: REGRAS_CACHETA,
       centro: '<div class="pilhas" id="pilhas"></div>',
     });
+    this.mini = null;
+    this.$('#mao').insertAdjacentHTML('afterend', '<div id="minigame" class="minigame"></div>');
     this.$('#painel').addEventListener('click', (ev) => {
       const d = ev.target.closest('[data-decisao]');
       if (d && this.modo === 'decisao') this.responder(d.dataset.decisao);
@@ -76,9 +101,50 @@ export class UICacheta extends MesaBase {
       if (!b) return;
       if (b.dataset.acao === 'organizar') this.organizar();
       else if (b.dataset.acao === 'descartar' && this.selecionada !== null) this.descartar(this.selecionada);
-      else if (b.dataset.acao === 'bater' && this.modo === 'descartar' && this.batida) this.responder({ tipo: 'bater' });
+      else if (b.dataset.acao === 'bater' && this.modo === 'descartar' && this.batida) this.responder({ tipo: 'bater', jogos: this.arranjo().t.filter((g) => g.length) });
     });
     this.render();
+  }
+
+  // Comprar e descartar são a mesma jogada.
+  mesmaJogada(r) {
+    return r.modo === 'descartar';
+  }
+
+  jogadaAutomatica(r) {
+    const v = this.partida.visaoDe(this.viewer);
+    if (r.modo === 'decisao') return v.jogadores[this.viewer].pontos <= 1 ? 'jogar' : 'correr';
+    if (r.modo === 'comprar') return 'monte';
+    if (r.dados) return { tipo: 'bater' };
+    // Devolve a carta que acabou de comprar; se for coringa, outra solta.
+    const porId = new Map(v.mao.map((c) => [c.id, c]));
+    const a = this.arranjo();
+    const id = [this.nova, ...a.s.slice().reverse(), ...a.t.flat()].find((x) => porId.has(x) && !porId.get(x).coringa);
+    return { tipo: 'descartar', cartaId: id === undefined ? v.mao[0].id : id };
+  }
+
+  // Quem correu ou foi eliminado joga a Corrida no lugar da mão.
+  // Com várias pessoas no mesmo aparelho, a tela é de quem está na vez.
+  renderMinigame(v) {
+    const eu = v.jogadores[this.viewer];
+    const fora = !this.multi && !this.distribuindo && (eu.eliminado || (eu.decisao === 'correr' && v.fase !== 'decisao'));
+    const area = this.$('#minigame');
+    this.$('#zona-mao').classList.toggle('com-minigame', fora);
+    if (fora && !this.mini) {
+      this.mini = new Corrida(area, {
+        pausado: () => !!this.$('.modal'),
+        aoPontuar: (p) => this.aoCorrida && this.aoCorrida(p),
+      });
+    } else if (!fora && this.mini) {
+      this.mini.parar();
+      this.mini = null;
+    }
+  }
+
+  rectJogador(i) {
+    if (i !== this.viewer || !this.mini) return super.rectJogador(i);
+    const r = this.$('#minigame').getBoundingClientRect();
+    return this.rectCentrado(r.left + r.width / 2, r.top + r.height / 2, this.cwBase);
   }
 
   aoTrocarVisao() {
@@ -99,25 +165,37 @@ export class UICacheta extends MesaBase {
     super.responder(valor);
   }
 
+  arranjo() {
+    if (!this.arranjos.has(this.viewer)) this.arranjos.set(this.viewer, { t: [[], [], []], s: [] });
+    return this.arranjos.get(this.viewer);
+  }
+
+  mover(id, zona, idx = Infinity) {
+    const a = this.arranjo();
+    a.t = a.t.map((g) => g.filter((x) => x !== id));
+    a.s = a.s.filter((x) => x !== id);
+    (zona === 's' ? a.s : a.t[zona]).splice(idx, 0, id);
+  }
+
   visao() {
     const v = this.partida.visaoDe(this.viewer);
-    let ordem = this.ordens.get(this.viewer) || [];
+    const a = this.arranjo();
     const ids = new Set(v.mao.map((c) => c.id));
-    const tinha = ordem.length > 0;
-    ordem = ordem.filter((id) => ids.has(id));
-    const conhecidas = new Set(ordem);
+    const tinha = a.t.flat().length + a.s.length > 0;
+    a.t = a.t.map((g) => g.filter((id) => ids.has(id)));
+    a.s = a.s.filter((id) => ids.has(id));
+    const conhecidas = new Set([...a.t.flat(), ...a.s]);
     for (const c of v.mao) {
       if (conhecidas.has(c.id)) continue;
       if (tinha) {
-        const pos = this.insercao !== null ? Math.min(this.insercao, ordem.length) : ordem.length;
-        ordem.splice(pos, 0, c.id);
+        const { zona, idx } = this.insercao || { zona: 's', idx: a.s.length };
+        (zona === 's' ? a.s : a.t[zona]).splice(idx, 0, c.id);
         this.insercao = null;
         this.nova = c.id;
       } else {
-        ordem.push(c.id);
+        a.s.push(c.id);
       }
     }
-    this.ordens.set(this.viewer, ordem);
     if (this.nova !== null && !ids.has(this.nova)) this.nova = null;
     if (this.selecionada !== null && !ids.has(this.selecionada)) this.selecionada = null;
     const topo = this.lixoVisivel[this.lixoVisivel.length - 1];
@@ -136,6 +214,7 @@ export class UICacheta extends MesaBase {
     }));
     this.renderPilhas(v);
     this.renderPainel(v);
+    this.renderMinigame(v);
     this.renderZonaMao(v);
     this.renderPlacar(v);
   }
@@ -187,36 +266,54 @@ export class UICacheta extends MesaBase {
     this.renderMao(v);
   }
 
+  // Três espaços pontilhados para montar os jogos e, embaixo, as cartas soltas.
   renderMao(v = null) {
-    if (!this.partida || this.arrastando) return;
+    if (!this.partida) return;
     v = v || this.visao();
     const mao = this.$('#mao');
-    let html = '';
-    let n = 0;
-    if (this.distribuindo) {
-      html = '';
-    } else if (!this.maoVisivel) {
-      n = v.mao.length;
-      html = Array.from({ length: n }, () => htmlVerso()).join('');
-    } else {
-      const porId = new Map(v.mao.map((c) => [c.id, c]));
-      const grupoDe = new Map();
-      jogosFormados(v.mao, this.comCoringas).forEach((g, k) => g.forEach((c) => grupoDe.set(c.id, k % 3)));
-      const ordem = this.ordens.get(this.viewer) || [];
-      n = ordem.length;
-      html = ordem
-        .map((id) => {
-          const cls = [
-            grupoDe.has(id) ? `jogo-${grupoDe.get(id)}` : '',
-            this.selecionada === id ? 'selecionada' : '',
-            this.nova === id ? 'nova' : '',
-          ].join(' ');
-          return htmlCarta(porId.get(id), cls);
-        })
-        .join('');
-    }
-    this.ajustarSobreposicao(mao, n);
-    mao.innerHTML = html;
+    const cw = this.cwBase;
+    const largura = Math.min(mao.parentElement.clientWidth - 16, mao.clientWidth);
+    const g = this.gesto && this.gesto.ativo ? this.gesto : null;
+    const naoVe = !this.maoVisivel || this.distribuindo;
+    const a = naoVe ? { t: [[], [], []], s: [] } : this.arranjo();
+    const porId = new Map(v.mao.map((c) => [c.id, c]));
+    const sem = (lista) => lista.filter((id) => !g || g.tipo !== 'mao' || id !== g.id);
+    const carta = (id, vale) =>
+      htmlNaMao(porId.get(id), `${this.selecionada === id ? 'selecionada' : ''} ${this.nova === id ? 'nova' : ''}`, vale);
+    const comVaga = (htmls, zona) => {
+      if (this.vaga && this.vaga.zona === zona) htmls.splice(this.vaga.idx, 0, '<div class="vaga"></div>');
+      return htmls;
+    };
+    const passo = (larg, n, max) => (n > 1 ? Math.min(max, (larg - cw) / (n - 1)) : cw) - cw;
+
+    const listas = a.t.map(sem);
+    const pesos = listas.map((l, k) => Math.max(3, l.length + (this.vaga && this.vaga.zona === k ? 1 : 0)));
+    const total = pesos.reduce((x, y) => x + y, 0);
+    const util = Math.min(largura, cw * 9.6) - 16; // dois vãos de 8px
+    const trios = listas
+      .map((ids, k) => {
+        const cartas = ids.map((id) => porId.get(id));
+        const mexendo = this.vaga && this.vaga.zona === k;
+        const valido = !mexendo && cartas.length >= 3 && ehJogo(cartas);
+        const erro = !mexendo && cartas.length >= 3 && !valido ? motivoInvalido(cartas) : '';
+        let ordem = cartas;
+        let vale = null;
+        if (valido) {
+          ordem = ordenarGrupo(cartas);
+          if (!g) a.t[k] = ordem.map((c) => c.id);
+          vale = valeCoringa(ordem);
+        }
+        const htmls = comVaga(ordem.map((c) => carta(c.id, vale)), k);
+        while (htmls.length < 3) htmls.push('<div class="fantasma"></div>');
+        const w = (util * pesos[k]) / total;
+        const cls = valido ? 'valido' : erro ? 'invalido' : '';
+        return `<div class="trio ${cls} ${this.selecionada !== null ? 'clicavel' : ''}" data-zona="${k}" style="width:${w}px;--sobre:${passo(w - 10, htmls.length, cw * 1.05)}px">${htmls.join('')}${valido ? '<span class="trio-selo">✓</span>' : ''}${erro ? `<span class="trio-erro">${erro}</span>` : ''}</div>`;
+      })
+      .join('');
+
+    const soltas = this.distribuindo ? [] : this.maoVisivel ? comVaga(sem(a.s).map((id) => carta(id)), 's') : v.mao.map(() => htmlVerso());
+    mao.classList.add('com-trios');
+    mao.innerHTML = `<div class="trios">${trios}</div><div class="soltas" data-zona="s" style="--sobre:${passo(largura, soltas.length, cw * 0.8)}px">${soltas.join('')}</div>`;
   }
 
   renderPlacar(v) {
@@ -244,6 +341,14 @@ export class UICacheta extends MesaBase {
       this.gesto = { tipo: 'mao', id: Number(carta.dataset.id), el: carta, x: ev.clientX, y: ev.clientY, pid: ev.pointerId, ativo: false };
       return;
     }
+    // Carta selecionada + toque num espaço: leva a carta para lá.
+    const zona = ev.target.closest('#mao [data-zona]');
+    if (zona && this.selecionada !== null && this.maoVisivel) {
+      const id = this.selecionada;
+      this.selecionada = null;
+      this.comAnimacao(() => this.mover(id, zona.dataset.zona === 's' ? 's' : Number(zona.dataset.zona)));
+      return;
+    }
     const pilha = ev.target.closest('[data-pilha]');
     if (pilha && this.modo === 'comprar' && this.maoVisivel) {
       const origem = pilha.dataset.pilha;
@@ -267,15 +372,52 @@ export class UICacheta extends MesaBase {
     const sobreLixo = g.tipo === 'mao' && this.modo === 'descartar' && this.dentro(ev, this.rectPilha('lixo'), 24);
     this.$('[data-pilha="lixo"]').classList.toggle('alvo', sobreLixo);
     const sobreMao = this.sobreAMao(ev) && !sobreLixo;
-    if (sobreMao) this.posicionarVaga(ev.clientX);
-    else if (g.tipo === 'pilha') this.removerVaga();
+    if (sobreMao) this.porVaga(this.lugarEm(ev));
+    else this.porVaga(null);
     g.sobreLixo = sobreLixo;
     g.sobreMao = sobreMao;
   }
 
+  // Muda a mão e anima as cartas das posições antigas para as novas.
+  comAnimacao(mudar) {
+    const antes = this.posicoesDaMao();
+    mudar();
+    this.renderZonaMao(this.visao());
+    this.animarReordenacao(antes);
+  }
+
+  // Espaço e posição da mão sob o dedo.
+  lugarEm(ev) {
+    let alvo = null;
+    for (const el of this.raiz.querySelectorAll('#mao .trio')) if (this.dentro(ev, this.rectDe(el), 5)) alvo = el;
+    if (!alvo) alvo = this.$('#mao .soltas');
+    const cartas = [...alvo.querySelectorAll('.carta')];
+    let idx = cartas.findIndex((c) => {
+      const r = c.getBoundingClientRect();
+      return ev.clientX < r.left + r.width / 2;
+    });
+    if (idx < 0) idx = cartas.length;
+    return { zona: alvo.dataset.zona === 's' ? 's' : Number(alvo.dataset.zona), idx };
+  }
+
+  porVaga(nova) {
+    const v = this.vaga;
+    if (v === nova || (v && nova && v.zona === nova.zona && v.idx === nova.idx)) return;
+    const antes = this.posicoesDaMao();
+    this.vaga = nova;
+    this.renderMao();
+    this.animarReordenacao(antes);
+  }
+
   iniciarArrasto(g) {
     if (g.tipo === 'mao') {
-      this.pegarCartaDaMao(g.el);
+      const r = g.el.getBoundingClientRect();
+      g.el.classList.remove('selecionada');
+      g.el.classList.add('arrastada');
+      g.el.style.left = r.left + 'px';
+      g.el.style.top = r.top + 'px';
+      this.selecionada = null;
+      this.$('#voo').appendChild(g.el);
     } else {
       const v = this.partida.visaoDe(this.viewer);
       const topo = g.pilha.querySelector('.pilha-cartas .carta:last-child');
@@ -291,7 +433,6 @@ export class UICacheta extends MesaBase {
       if (g.origem === 'lixo') topo.style.visibility = 'hidden';
     }
     g.ativo = true;
-    this.arrastando = true;
     return true;
   }
 
@@ -305,34 +446,34 @@ export class UICacheta extends MesaBase {
       else this.comprar(g.origem);
       return;
     }
-    this.arrastando = false;
+    const vaga = this.vaga;
+    this.vaga = null;
     const lixo = this.$('[data-pilha="lixo"]');
     if (lixo) lixo.classList.remove('alvo');
 
     if (g.tipo === 'mao') {
       if (!cancelado && g.sobreLixo && this.modo === 'descartar') {
         this.elSolto = g.el;
-        this.removerVaga();
         this.descartar(g.id);
         return;
       }
-      const { nova, de } = this.soltarNaMao(g, this.ordens.get(this.viewer) || []);
-      this.ordens.set(this.viewer, nova);
+      const de = this.rectDe(g.el);
+      g.el.remove();
+      if (!cancelado && vaga) this.mover(g.id, vaga.zona, vaga.idx);
       this.render();
       this.animarDe(this.$(`#mao .carta[data-id="${g.id}"]`), de);
       return;
     }
     if (!cancelado && g.sobreMao && this.modo === 'comprar') {
-      this.insercao = this.indiceDaVaga();
+      this.insercao = vaga;
       this.elSolto = g.el;
-      this.removerVaga(false);
       this.comprar(g.origem);
       return;
     }
     const volta = this.rectPilha(g.origem);
     const de = this.rectDe(g.el);
     g.el.remove();
-    this.removerVaga();
+    this.renderMao();
     this.voar({ carta: g.origem === 'lixo' ? this.partida.visaoDe(this.viewer).lixoTopo : null, de, para: volta, duracao: 200 }).then(() =>
       this.render()
     );
@@ -348,10 +489,10 @@ export class UICacheta extends MesaBase {
   }
 
   organizar() {
-    const antes = this.posicoesDaMao();
-    this.ordens.set(this.viewer, organizarMao(this.visao().mao, this.comCoringas).map((c) => c.id));
-    this.renderZonaMao(this.visao());
-    this.animarReordenacao(antes);
+    const { trios, soltas } = organizarEmTrios(this.visao().mao, this.comCoringas);
+    const ids = (l) => l.map((c) => c.id);
+    this.selecionada = null;
+    this.comAnimacao(() => this.arranjos.set(this.viewer, { t: trios.map(ids), s: ids(soltas) }));
   }
 
   comprar(origem) {
@@ -426,7 +567,8 @@ export class UICacheta extends MesaBase {
     const t = (ms) => esperar(ms * this.escala);
     switch (e.tipo) {
       case 'rodadaInicio': {
-        this.ordens = new Map();
+        this.arranjos = new Map();
+        this.vaga = null;
         this.nova = null;
         this.selecionada = null;
         this.insercao = null;

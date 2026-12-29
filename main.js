@@ -10,6 +10,7 @@ import { UICopas, REGRAS_COPAS } from './ui-copas.js';
 import { UICanastra, REGRAS_CANASTRA } from './ui-canastra.js';
 import { mostrarMenu, totalDeJogadores, botsDaPartida } from './menu.js';
 import { Sala, Convidado, AgenteRemoto, PartidaEspelho, retrato } from './online.js';
+import { Social } from './social.js';
 
 const CHAVE_CONFIG = 'cacheta.config';
 const NOMES_BOTS = ['Bolsonaro', 'Lula', 'Neymar', 'Trump', 'Putin'];
@@ -21,6 +22,7 @@ const CONFIG_PADRAO = {
   nivelTodos: 2,
   niveis: [2, 2, 2, 2, 2],
   velocidade: 'normal',
+  tempo: 30,
   coringas: true,
   canastraModo: 4,
   juntos: true,
@@ -72,9 +74,39 @@ const raiz = document.getElementById('app');
 let idPartida = 0;
 let sala = null; // sala online aberta por este aparelho
 let convidado = null; // conexão com a sala de um amigo
+let mesaAtual = null; // interface da partida na tela (para posicionar os balões)
+let social = null; // chat, emojis e sons
+
+function abrirSocial(ligacao, nome) {
+  fecharSocial();
+  const meuAssento = () => (mesaAtual ? mesaAtual.viewer : null);
+  const rectDe = (i) => {
+    try {
+      return mesaAtual && mesaAtual.rectJogador(i);
+    } catch {
+      return null;
+    }
+  };
+  // Só pessoas (sem nível de bot), menos eu.
+  const alvos = () =>
+    mesaAtual && mesaAtual.partida
+      ? mesaAtual.partida.jogadores.map((p, i) => ({ assento: i, nome: p.nome })).filter((p) => mesaAtual.niveis[p.assento] === null && p.assento !== meuAssento())
+      : [];
+  social = new Social({ nome, enviar: (m) => ligacao.enviarSocial(m), rectDe, alvos, euSou: (i) => i === meuAssento() });
+  const mostrar = social.mostrar.bind(social);
+  social.mostrar = (m) => mostrar(m.meu ? { ...m, assento: meuAssento() } : m);
+  ligacao.aoSocial = (m) => social && social.mostrar(m);
+}
+
+function fecharSocial() {
+  if (social) social.fechar();
+  social = null;
+}
 
 function menu() {
   idPartida++;
+  mesaAtual = null;
+  if (!sala && !convidado) fecharSocial();
   mostrarMenu(raiz, {
     config: lerConfig(),
     statsDe: (jogo) => ler(CHAVE_STATS[jogo], STATS_PADRAO),
@@ -129,6 +161,10 @@ async function jogar(cfg, online = null) {
 
   const ui = new def.UI(raiz);
   ui.online = !!online;
+  ui.tempo = cfg.tempo;
+  ui.aoCorrida = (p) => social && social.mandar({ tipo: 'corrida', pontos: p });
+  mesaAtual = ui;
+  if (online) sala.assento = lugares[0];
   const jogadores = [];
   const niveis = [];
   const remotos = [];
@@ -166,7 +202,7 @@ async function jogar(cfg, online = null) {
     aoEvento: (e, p) => Promise.all([ui.onEvento(e, p), ...remotos.map((r) => r.evento(e, p))]),
   });
   for (const r of remotos) {
-    r.enviar({ t: 'inicio', jogo: cfg.jogo, assento: r.assento, niveis, escala, s: retrato(partida, r.assento) });
+    r.enviar({ t: 'inicio', jogo: cfg.jogo, assento: r.assento, niveis, escala, tempo: cfg.tempo, s: retrato(partida, r.assento) });
   }
   const encerrarRemotos = (msg) => {
     for (const r of remotos) {
@@ -236,6 +272,9 @@ async function jogar(cfg, online = null) {
 function tela(html) {
   desativarMesas();
   idPartida++;
+  mesaAtual = null;
+  if (sala) sala.assento = null;
+  if (!sala && !convidado) fecharSocial();
   raiz.innerHTML = `<div class="tela menu"><div class="menu-conteudo">${html}</div><div id="camada"></div></div>`;
   return (sel) => raiz.querySelector(sel);
 }
@@ -282,6 +321,7 @@ function telaOnline(codigoInicial = '', erro = '') {
     try {
       sala = new Sala(n);
       await sala.abrir();
+      abrirSocial(sala, n);
       telaSala();
     } catch (err) {
       sala = null;
@@ -298,6 +338,7 @@ function telaOnline(codigoInicial = '', erro = '') {
       convidado = new Convidado(n);
       ligarConvidado(convidado);
       await convidado.entrar(codigo);
+      abrirSocial(convidado, n);
       telaEspera([]);
     } catch (err) {
       if (convidado) convidado.sair();
@@ -492,6 +533,9 @@ function iniciarComoConvidado(c, msg) {
   const def = JOGOS[msg.jogo];
   const ui = new def.UI(raiz);
   ui.online = true;
+  ui.tempo = msg.tempo;
+  ui.aoCorrida = (p) => social && social.mandar({ tipo: 'corrida', pontos: p });
+  mesaAtual = ui;
   const espelho = new PartidaEspelho(msg.assento);
   espelho.atualizar(msg.s);
   const agente = ui.criarAgenteHumano(msg.assento);

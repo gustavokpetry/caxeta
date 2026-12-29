@@ -20,6 +20,8 @@ export const REGRAS_COPAS = `
 <p>Quem levar todas as copas e a Q♠ na mesma mão fica com 0, e cada adversário leva 26.</p>
 <h3>Fim</h3>
 <p>Quando alguém passa de 100 pontos, vence quem tiver menos.</p>
+<h3>Tempo</h3>
+<p>Cada jogada tem 30 segundos (dá para desligar no menu). Se acabar, o jogo escolhe a menor carta permitida; no passe, completa com as maiores.</p>
 <h3>Controles</h3>
 <ul>
 <li>Passe: toque em 3 cartas e em <b>Passar</b>.</li>
@@ -65,6 +67,15 @@ export class UICopas extends MesaBase {
       }
     });
     this.render();
+  }
+
+  jogadaAutomatica(r) {
+    const mao = this.partida.visaoDe(this.viewer).mao;
+    if (r.modo === 'passe') {
+      const resto = mao.filter((c) => !this.selecionadas.has(c.id)).sort((a, b) => forca(b) - forca(a));
+      return [...this.selecionadas, ...resto.map((c) => c.id)].slice(0, 3);
+    }
+    return mao.filter((c) => r.dados.includes(c.id)).sort((a, b) => forca(a) - forca(b))[0].id;
   }
 
   aoTrocarVisao() {

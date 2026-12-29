@@ -159,6 +159,34 @@ export function encontrarBatida(mao) {
   return null;
 }
 
+// Batida do jeito que o jogador arrumou (listas de ids). Null se não valer.
+export function batidaArrumada(mao, jogos) {
+  if (mao.length !== 10 || !Array.isArray(jogos)) return null;
+  const usadas = new Set();
+  const lista = [];
+  for (const ids of jogos) {
+    if (!Array.isArray(ids)) return null;
+    const cartas = ids.map((id) => mao.find((c) => c.id === id));
+    if (!cartas.every(Boolean) || !ehJogo(cartas)) return null;
+    for (const c of cartas) {
+      if (usadas.has(c)) return null;
+      usadas.add(c);
+    }
+    lista.push(cartas);
+  }
+  if (usadas.size !== 9) return null;
+  return { jogos: lista, descarte: mao.find((c) => !usadas.has(c)) };
+}
+
+// Por que um grupo de 3+ cartas não é um jogo (texto curto para a tela).
+export function motivoInvalido(cartas) {
+  const naturais = cartas.filter((c) => !c.coringa);
+  if (cartas.length - naturais.length > 1) return 'Só 1 coringa';
+  if (naturais.every((c) => c.valor === naturais[0].valor)) return cartas.length > 4 ? 'Máximo 4' : 'Naipe repetido';
+  if (naturais.every((c) => c.naipe === naturais[0].naipe)) return 'Fora de sequência';
+  return 'Não combina';
+}
+
 // Furar a vez: mão de 9 + a carta descartada. A carta pega precisa entrar
 // num jogo (não vale furar só para trocar por uma carta inútil).
 export function batidaFurando(mao9, carta) {
@@ -392,10 +420,11 @@ export class Partida {
       });
 
       // 2. Bate ou descarta
-      const batida = encontrarBatida(p.mao);
+      let batida = encontrarBatida(p.mao);
       const acao = await p.agente.escolherDescarte({ ...this.visaoDe(i), batida });
       if (acao && acao.tipo === 'bater') {
         if (!batida) throw new Error(`${p.nome} tentou bater sem ter jogo.`);
+        batida = batidaArrumada(p.mao, acao.jogos) || batida;
         p.mao = p.mao.filter((c) => c !== batida.descarte);
         this.lixo.push(batida.descarte);
         await this.emitir('bateu', {

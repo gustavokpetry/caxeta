@@ -88,6 +88,8 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
           ${nBots > 1 ? `<label class="linha-check"><input type="checkbox" id="mesmo" ${cfg.mesmoNivel ? 'checked' : ''}> Mesmo nível para todos</label>` : ''}
           ${listaNiveis}
           ${cfg.jogo === 'cacheta' ? `<h2>Coringas</h2>${seg('coringas', [['sim', 'Com'], ['nao', 'Sem']], cfg.coringas ? 'sim' : 'nao')}` : ''}
+          <h2>Tempo por jogada</h2>
+          ${seg('tempo', [[30, '30 segundos'], [0, 'Sem limite']], cfg.tempo)}
           <h2>Velocidade</h2>
           ${seg('velocidade', [['normal', 'Normal'], ['rapida', 'Rápida']], cfg.velocidade)}
         </section>
@@ -127,6 +129,7 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
         const v = b.dataset.v;
         if (g === 'jogo') cfg.jogo = v;
         else if (g === 'velocidade') cfg.velocidade = v;
+        else if (g === 'tempo') cfg.tempo = Number(v);
         else if (g === 'coringas') cfg.coringas = v === 'sim';
         else if (g === 'juntos') cfg.juntos = v === 'sim';
         else if (g === 'canastraModo') cfg.canastraModo = Number(v);

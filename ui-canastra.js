@@ -1,6 +1,6 @@
 // ui-canastra.js — interface da Canastra (estende a mesa comum).
 import { MesaBase, htmlCarta, htmlVerso, esc, esperar, Cancelada } from './comum.js';
-import { analisarJogo, ehCuringa } from './canastra.js';
+import { analisarJogo, ehCuringa, valorCarta } from './canastra.js';
 
 export const REGRAS_CANASTRA = `
 <h2>Canastra</h2>
@@ -30,6 +30,8 @@ export const REGRAS_CANASTRA = `
 <li>Descontam as cartas que sobraram na mão e 100 de quem não pegou o morto.</li>
 </ul>
 <p>Vence quem chegar primeiro a 3.000 pontos.</p>
+<h3>Tempo</h3>
+<p>São 30 segundos para comprar e 30 para cada ação seguinte (dá para desligar no menu). Se acabar, o jogo compra do monte e descarta a carta de menor valor.</p>
 <h3>Controles</h3>
 <ul>
 <li>Toque nas cartas para selecionar. <b>Baixar</b> cria um jogo; tocar num jogo seu adiciona as selecionadas.</li>
@@ -91,6 +93,14 @@ export class UICanastra extends MesaBase {
       else if (a === 'descartar' && this.selecionadas.size === 1) this.descartar([...this.selecionadas][0]);
     });
     this.render();
+  }
+
+  // Cada compra, jogo baixado ou descarte tem o seu tempo.
+  jogadaAutomatica(r) {
+    if (r.modo === 'comprar') return 'monte';
+    const mao = this.partida.visaoDe(this.viewer).mao;
+    const nota = (c) => (ehCuringa(c) ? 100 : 0) + valorCarta(c);
+    return { tipo: 'descartar', cartaId: mao.slice().sort((a, b) => nota(a) - nota(b))[0].id };
   }
 
   aoTrocarVisao() {

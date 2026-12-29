@@ -157,6 +157,7 @@ export class MesaBase {
           <div id="toast" class="toast"></div>
         </div>
         <div class="zona-mao" id="zona-mao">
+          <div class="relogio" id="relogio" hidden><i></i><b></b></div>
           <div class="eu-nome" id="eu-nome"></div>
           <div class="mao" id="mao"></div>
           <div class="acoes" id="acoes"></div>
@@ -179,7 +180,7 @@ export class MesaBase {
       ev.stopPropagation();
       this.$('#placar').classList.toggle('aberto');
     });
-    this.$('#area').addEventListener('click', () => this.$('#placar').classList.remove('aberto'));
+    this.$('#area').addEventListener('click', () => this.$('#placar')?.classList.remove('aberto'));
     this.$('#area').addEventListener('pointerdown', (ev) => this.aoPressionar(ev));
     this.ajustarTamanhos();
   }
@@ -509,12 +510,74 @@ export class MesaBase {
   iniciarPedido(r) {
     this.modo = r.modo;
     this.dados = r.dados;
+    this.ligarRelogio(r);
     this.render();
+  }
+
+  // --- Tempo por jogada -------------------------------------------------------
+  // Diz se o pedido continua a mesma jogada (o tempo não recomeça).
+  mesmaJogada() {
+    return false;
+  }
+
+  // O que fazer quando o tempo acaba (cada jogo define).
+  jogadaAutomatica() {
+    return undefined;
+  }
+
+  ligarRelogio(r) {
+    clearInterval(this.tRelogio);
+    if (!this.tempo) return;
+    const agora = Date.now();
+    const total = this.tempo * 1000;
+    if (this.prazo && this.mesmaJogada(r)) this.prazo = Math.max(this.prazo, agora + 8000);
+    else this.prazo = agora + total;
+    let avisou = false;
+    const bater = () => {
+      const el = this.$('#relogio');
+      if (this.atual !== r || !el) {
+        clearInterval(this.tRelogio);
+        return;
+      }
+      const resta = this.prazo - Date.now();
+      el.hidden = false;
+      el.classList.toggle('acabando', resta <= 10000);
+      el.firstElementChild.style.transform = `scaleX(${Math.max(0, Math.min(1, resta / total))})`;
+      el.lastElementChild.textContent = Math.max(0, Math.ceil(resta / 1000));
+      if (resta <= 10000 && !avisou) {
+        avisou = true;
+        vibrar(60);
+      }
+      if (resta > 0) return;
+      this.cancelarGesto();
+      const valor = this.jogadaAutomatica(r);
+      if (valor === undefined) return;
+      this.toast('Tempo esgotado', 1300);
+      this.responder(valor);
+    };
+    this.tRelogio = setInterval(bater, 250);
+    bater();
+  }
+
+  desligarRelogio() {
+    clearInterval(this.tRelogio);
+    const el = this.$('#relogio');
+    if (el) el.hidden = true;
+  }
+
+  // Desfaz um arrasto em andamento.
+  cancelarGesto() {
+    const g = this.gesto;
+    this.gesto = null;
+    this.vaga = null;
+    this.arrastando = false;
+    if (g && g.ativo && g.el) g.el.remove();
   }
 
   responder(valor) {
     const r = this.atual;
     if (!r) return;
+    this.desligarRelogio();
     this.atual = null;
     this.modo = 'espera';
     this.dados = null;
@@ -536,6 +599,7 @@ export class MesaBase {
   }
 
   cancelar() {
+    this.desligarRelogio();
     const pendentes = [this.atual, ...this.fila].filter(Boolean);
     this.atual = null;
     this.fila = [];

@@ -199,7 +199,10 @@ export function avaliarMao(entrada, disp = disponibilidadeBasica(entrada)) {
   };
 }
 
-// Ordena as cartas de um grupo para exibição (coringa no buraco da sequência).
+// O Ás vale 14 quando a sequência não tem 2 nem 3.
+const asEhAlto = (naturais) => naturais.some((c) => c.valor === 1) && !naturais.some((c) => c.valor === 2 || c.valor === 3);
+
+// Ordena as cartas de um grupo para exibição (coringa no lugar que ele ocupa).
 export function ordenarGrupo(cartas) {
   const naturais = cartas.filter((c) => !c.coringa);
   const coringas = cartas.filter((c) => c.coringa);
@@ -209,36 +212,71 @@ export function ordenarGrupo(cartas) {
     const ordem = { P: 0, C: 1, E: 2, O: 3 };
     return [...naturais.sort((a, b) => ordem[a.naipe] - ordem[b.naipe]), ...coringas];
   }
-  const asAlto = naturais.some((c) => c.valor === 13) && naturais.some((c) => c.valor === 1);
-  const val = (c) => (c.valor === 1 && asAlto ? 14 : c.valor);
+  const alto = asEhAlto(naturais);
+  const val = (c) => (c.valor === 1 && alto ? 14 : c.valor);
   const ord = naturais.sort((a, b) => val(a) - val(b));
   if (coringas.length === 0) return ord;
   for (let i = 1; i < ord.length; i++) {
     if (val(ord[i]) - val(ord[i - 1]) > 1) return [...ord.slice(0, i), ...coringas, ...ord.slice(i)];
   }
-  return [...ord, ...coringas];
+  // Depois do Ás alto não existe carta: o coringa vai para o começo.
+  return val(ord[ord.length - 1]) === 14 ? [...coringas, ...ord] : [...ord, ...coringas];
 }
 
-// Ordem "organizada" da mão: jogos completos, depois parciais, depois soltas.
-export function organizarMao(mao, comCoringas = true) {
-  const a = avaliarMao(mao, disponibilidadeBasica(mao, comCoringas));
-  const completos = a.grupos.filter((g) => g.completo);
-  const parciais = a.grupos.filter((g) => !g.completo);
-  const ordemNaipe = { P: 0, C: 1, E: 2, O: 3 };
-  const soltas = a.soltas.slice().sort((x, y) => {
-    if (x.coringa !== y.coringa) return x.coringa - y.coringa;
-    return ordemNaipe[x.naipe] - ordemNaipe[y.naipe] || x.valor - y.valor;
-  });
-  return [
-    ...completos.flatMap((g) => ordenarGrupo(g.cartas)),
-    ...parciais.flatMap((g) => ordenarGrupo(g.cartas)),
-    ...soltas,
-  ];
+// Que carta o coringa representa num jogo já ordenado por ordenarGrupo.
+export function valeCoringa(ordenadas) {
+  const i = ordenadas.findIndex((c) => c.coringa);
+  const naturais = ordenadas.filter((c) => !c.coringa);
+  if (i < 0 || naturais.length < 2) return null;
+  if (naturais[0].valor === naturais[1].valor) return { valor: naturais[0].valor, naipe: null };
+  const alto = asEhAlto(naturais);
+  const viz = i > 0 ? ordenadas[i - 1] : ordenadas[1];
+  const v = (viz.valor === 1 && alto ? 14 : viz.valor) + (i > 0 ? 1 : -1);
+  return { valor: v === 14 ? 1 : v, naipe: viz.naipe };
 }
 
-// Jogos completos da mão (para destacar na tela).
-export function jogosFormados(mao, comCoringas = true) {
-  return avaliarMao(mao, disponibilidadeBasica(mao, comCoringas)).grupos.filter((g) => g.completo).map((g) => g.cartas);
+// Distribui a mão em 3 trios. Confere todas as combinações possíveis: primeiro
+// a batida, depois o maior número de jogos prontos e, no espaço que sobrar, os
+// jogos quase prontos. Devolve { trios: [3 listas], soltas }.
+export function organizarEmTrios(mao, comCoringas = true) {
+  const n = mao.length;
+  const pegar = (m) => mao.filter((_, i) => m & (1 << i));
+  const jogos = [];
+  for (let m = 1; m < 1 << n; m++) {
+    const g = pegar(m);
+    if (g.length >= 3 && ehJogo(g)) jogos.push(m);
+  }
+  const disp = disponibilidadeBasica(mao, comCoringas);
+  const parciais = new Map(); // cartas usadas -> melhores grupos quase prontos do resto
+  const quase = (usadas) => {
+    if (!parciais.has(usadas)) {
+      const resto = pegar(((1 << n) - 1) & ~usadas);
+      const gs = avaliarMao(resto, disp).grupos.filter((g) => g.cartas.length >= 2);
+      parciais.set(usadas, gs.sort((a, b) => b.cartas.length - a.cartas.length).map((g) => g.cartas));
+    }
+    return parciais.get(usadas);
+  };
+  let melhor = null;
+  const testar = (lista, usadas) => {
+    const cartas = pegar(usadas).length;
+    const extras = quase(usadas).slice(0, 3 - lista.length);
+    const nota = (cartas === 9 ? 10000 : 0) + lista.length * 1000 + (cartas + extras.flat().length) * 10 + cartas;
+    if (!melhor || nota > melhor.nota) melhor = { nota, trios: [...lista.map(pegar), ...extras] };
+  };
+  const buscar = (ini, lista, usadas) => {
+    testar(lista, usadas);
+    if (lista.length === 3) return;
+    for (let k = ini; k < jogos.length; k++) if (!(jogos[k] & usadas)) buscar(k + 1, [...lista, jogos[k]], usadas | jogos[k]);
+  };
+  buscar(0, [], 0);
+  const trios = melhor.trios.map(ordenarGrupo);
+  while (trios.length < 3) trios.push([]);
+  const usadas = new Set(trios.flat());
+  const naipe = { P: 0, C: 1, E: 2, O: 3 };
+  const soltas = mao
+    .filter((c) => !usadas.has(c))
+    .sort((a, b) => a.coringa - b.coringa || naipe[a.naipe] - naipe[b.naipe] || a.valor - b.valor);
+  return { trios, soltas };
 }
 
 // ---------------------------------------------------------------------------

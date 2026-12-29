@@ -4,6 +4,7 @@
 // servidor gratuito do PeerJS só para os aparelhos se encontrarem).
 // Cada convidado recebe apenas a própria visão do jogo e os eventos públicos.
 import { alvoDoPasse } from './copas.js';
+import { validarSocial, Limite } from './social.js';
 
 const PREFIXO = 'cartas-gkp-';
 const LETRAS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -50,6 +51,63 @@ const MENSAGENS_ERRO = {
 const textoErro = (err) => MENSAGENS_ERRO[err && err.type] || (err && err.message) || 'Erro de conexão.';
 
 // ---------------------------------------------------------------------------
+// Canal: a biblioteca descarta mensagens acima de ~16 KB. As grandes vão em
+// pedaços e são remontadas do outro lado. Um som próprio só é enviado inteiro
+// na primeira vez; depois vai apenas o identificador.
+// ---------------------------------------------------------------------------
+const PEDACO = 4000; // caracteres; cabe no limite mesmo com acentos e aspas
+
+export class Canal {
+  constructor(conn) {
+    this.conn = conn;
+    this.seq = 0;
+    this.partes = null;
+    this.sons = new Set();
+  }
+
+  send(msg) {
+    const texto = JSON.stringify(msg);
+    if (texto.length <= PEDACO) {
+      this.conn.send(msg);
+      return;
+    }
+    const id = ++this.seq;
+    const n = Math.ceil(texto.length / PEDACO);
+    for (let k = 0; k < n; k++) this.conn.send({ t: 'parte', id, k, n, d: texto.slice(k * PEDACO, (k + 1) * PEDACO) });
+  }
+
+  // Devolve a mensagem completa, ou null se ainda faltam pedaços.
+  receber(m) {
+    if (!m || m.t !== 'parte') return m || null;
+    if (typeof m.d !== 'string' || !(m.n > 0 && m.n <= 400)) return null;
+    if (m.k === 0) this.partes = { id: m.id, lista: [] };
+    const p = this.partes;
+    if (!p || p.id !== m.id || p.lista.length !== m.k) return null;
+    p.lista.push(m.d);
+    if (p.lista.length < m.n) return null;
+    this.partes = null;
+    try {
+      return JSON.parse(p.lista.join(''));
+    } catch {
+      return null;
+    }
+  }
+
+  enviarSocial(m) {
+    const x = { ...m };
+    if (x.dados) {
+      if (this.sons.has(x.som)) delete x.dados;
+      else this.sons.add(x.som);
+    }
+    this.send({ t: 'social', m: x });
+  }
+
+  close() {
+    this.conn.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Anfitrião
 // ---------------------------------------------------------------------------
 export class Sala {
@@ -59,6 +117,45 @@ export class Sala {
     this.peer = null;
     this.convidados = []; // { conn, nome, ativo }
     this.aoMudar = () => {};
+    this.aoSocial = () => {};
+    this.assento = null; // lugar do anfitrião na mesa, durante uma partida
+    this.sons = new Map(); // sons próprios já recebidos dos convidados
+  }
+
+  // Emoji, chat ou som do anfitrião para todos.
+  enviarSocial(m) {
+    this.repassar({ ...m, nome: this.nome, assento: this.assento }, null);
+  }
+
+  repassar(m, menos) {
+    for (const c of this.ativos()) {
+      if (c === menos) continue;
+      try {
+        // O desenho do papel só vai para quem foi acertado.
+        const { desenho, ...resto } = m;
+        c.conn.enviarSocial(desenho && c.jogando && c.assento === m.para ? m : resto);
+      } catch {
+        /* caiu; o vigia remove */
+      }
+    }
+  }
+
+  // Nome e lugar são definidos aqui, para ninguém se passar por outro.
+  receberSocial(c, bruta) {
+    const m = validarSocial(bruta);
+    if (!m) return;
+    if (m.tipo === 'som' && m.som.startsWith('m-')) {
+      if (m.dados) {
+        if (this.sons.size >= 80 && !this.sons.has(m.som)) return;
+        this.sons.set(m.som, m.dados);
+      } else m.dados = this.sons.get(m.som);
+      if (!m.dados) return;
+    }
+    if (m.tipo === 'papel' && (!m.desenho || !c.jogando || m.para === c.assento)) return;
+    if (!c.limite.pode(m.tipo)) return;
+    const pronta = { ...m, nome: c.nome, assento: c.jogando ? c.assento : null };
+    this.repassar(pronta, c);
+    this.aoSocial(pronta);
   }
 
   async abrir() {
@@ -111,10 +208,18 @@ export class Sala {
     this.aoMudar();
   }
 
-  receber(conn) {
-    const convidado = { conn, nome: 'Amigo', ativo: false, jogando: false, ouvintes: new Set(), visto: Date.now() };
-    conn.on('data', (msg) => {
+  receber(bruta) {
+    const conn = new Canal(bruta);
+    // Folga no limite: a internet pode juntar mensagens que saíram espaçadas.
+    const convidado = { conn, nome: 'Amigo', ativo: false, jogando: false, assento: null, ouvintes: new Set(), visto: Date.now(), limite: new Limite(0.4) };
+    bruta.on('data', (parte) => {
       convidado.visto = Date.now();
+      const msg = conn.receber(parte);
+      if (!msg) return;
+      if (msg.t === 'social') {
+        if (convidado.ativo) this.receberSocial(convidado, msg.m);
+        return;
+      }
       if (msg && msg.t === 'pulso') {
         try {
           conn.send({ t: 'pulso' });
@@ -138,7 +243,7 @@ export class Sala {
       }
       for (const f of convidado.ouvintes) f(msg);
     });
-    conn.on('close', () => this.remover(convidado));
+    bruta.on('close', () => this.remover(convidado));
   }
 
   ativos() {
@@ -164,9 +269,11 @@ export class Sala {
 }
 
 // Visão pública de um assento para enviar ao convidado.
+// O histórico fica de fora: a tela não usa e ele cresce a cada jogada.
+const semHistorico = (v) => ({ ...v, historico: undefined });
 export function retrato(partida, assento) {
   return {
-    visao: partida.visaoDe(assento),
+    visao: semHistorico(partida.visaoDe(assento)),
     vencedores: partida.vencedores || null,
   };
 }
@@ -194,6 +301,7 @@ export class AgenteRemoto {
     };
     convidado.ouvintes.add(this.ouvinte);
     convidado.jogando = true;
+    convidado.assento = assento;
     // Repassa os métodos da interface de jogador (Cacheta, Copas e Canastra).
     for (const metodo of ['decidirJogarOuCorrer', 'escolherCompra', 'escolherDescarte', 'quererFurar', 'escolherPasse', 'escolherCarta', 'escolherAcao']) {
       this[metodo] = (v, sinal) => this.pedir(metodo, v, sinal);
@@ -227,7 +335,7 @@ export class AgenteRemoto {
         if (valor === undefined && this.substituto) resolve(this.substituto[metodo](v, sinal));
         else resolve(valor);
       });
-      this.enviar({ t: 'pedido', n, metodo, v });
+      this.enviar({ t: 'pedido', n, metodo, v: semHistorico(v) });
       if (sinal) sinal.addEventListener('abort', () => this.enviar({ t: 'abortar', n }), { once: true });
     });
   }
@@ -261,6 +369,15 @@ export class Convidado {
     this.conn = null;
     this.aoMensagem = () => {};
     this.aoCair = () => {};
+    this.aoSocial = () => {};
+  }
+
+  enviarSocial(m) {
+    try {
+      this.conn.enviarSocial(m);
+    } catch {
+      /* conexão caiu */
+    }
   }
 
   async entrar(codigo) {
@@ -270,7 +387,7 @@ export class Convidado {
       p.on('open', () => resolve(p));
       p.on('error', (err) => reject(new Error(textoErro(err))));
     });
-    this.conn = await new Promise((resolve, reject) => {
+    const bruta = await new Promise((resolve, reject) => {
       const conn = this.peer.connect(PREFIXO + codigo.toUpperCase(), { reliable: true, serialization: 'json' });
       const tempo = setTimeout(() => reject(new Error('Não foi possível conectar. Confira o código.')), 15000);
       this.peer.on('error', (err) => {
@@ -282,12 +399,20 @@ export class Convidado {
         resolve(conn);
       });
     });
+    this.conn = new Canal(bruta);
     this.visto = Date.now();
-    this.conn.on('data', (msg) => {
+    bruta.on('data', (parte) => {
       this.visto = Date.now();
-      if (msg && msg.t !== 'pulso') this.aoMensagem(msg);
+      const msg = this.conn.receber(parte);
+      if (!msg || msg.t === 'pulso') return;
+      if (msg.t === 'social') {
+        const m = validarSocial(msg.m);
+        if (m) this.aoSocial({ ...m, nome: String(msg.m.nome || 'Amigo').slice(0, 12), assento: Number.isInteger(msg.m.assento) ? msg.m.assento : null });
+        return;
+      }
+      this.aoMensagem(msg);
     });
-    this.conn.on('close', () => this.cair());
+    bruta.on('close', () => this.cair());
     this.conn.send({ t: 'oi', nome: this.nome });
     // Sinal de vida nos dois sentidos: o anfitrião também responde.
     this.pulso = setInterval(() => {
