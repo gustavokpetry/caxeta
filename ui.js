@@ -121,7 +121,8 @@ export class UICacheta extends MesaBase {
     if (this.nova !== null && !ids.has(this.nova)) this.nova = null;
     if (this.selecionada !== null && !ids.has(this.selecionada)) this.selecionada = null;
     const topo = this.lixoVisivel[this.lixoVisivel.length - 1];
-    if ((topo && topo !== v.lixoTopo) || (!topo && v.lixoTopo)) this.lixoVisivel = v.lixoTopo ? [v.lixoTopo] : [];
+    const idTopo = v.lixoTopo ? v.lixoTopo.id : null;
+    if ((topo ? topo.id : null) !== idTopo) this.lixoVisivel = v.lixoTopo ? [v.lixoTopo] : [];
     return v;
   }
 
@@ -473,7 +474,7 @@ export class UICacheta extends MesaBase {
         this.modo = 'espera';
         this.render();
         await this.resumoRodada(e, partida);
-        if (this.humanos.every((i) => partida.jogadores[i].eliminado) && partida.ativos().length > 1) {
+        if (!this.online && this.humanos.every((i) => partida.jogadores[i].eliminado) && partida.ativos().length > 1) {
           throw new FimDosHumanos();
         }
         break;
@@ -578,7 +579,7 @@ export class UICacheta extends MesaBase {
         return `<tr class="${this.ehHumano(i) ? 'voce' : ''}"><td>${esc(this.nome(i))}</td><td class="${perda ? 'perda' : ''}">${perda ? '−' + perda : '—'}</td><td><b>${Math.max(0, e.pontos[i])}</b>${elim ? ' <span class="tag-elim">fora</span>' : ''}</td></tr>`;
       })
       .join('');
-    const acabou = partida.ativos().length <= 1 || this.humanos.every((i) => partida.jogadores[i].eliminado);
+    const acabou = partida.ativos().length <= 1 || (!this.online && this.humanos.every((i) => partida.jogadores[i].eliminado));
     return this.mostrarResumo({
       titulo,
       corpo: `${jogos}<table class="tabela">${linhas}</table>`,

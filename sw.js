@@ -1,6 +1,6 @@
 // sw.js — service worker: guarda o jogo no aparelho para funcionar offline.
 // A CADA ATUALIZAÇÃO do jogo, aumente o número da versão (v1 -> v2 -> v3...).
-const VERSAO = 'cacheta-v3';
+const VERSAO = 'cacheta-v4';
 
 const ARQUIVOS = [
   './',
@@ -20,6 +20,8 @@ const ARQUIVOS = [
   './icon-192.png',
   './icon-512.png',
   './caveat.woff2',
+  './online.js',
+  './peerjs.min.js',
 ];
 
 self.addEventListener('install', (evento) => {

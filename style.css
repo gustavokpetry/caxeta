@@ -692,3 +692,19 @@ h1, h2, h3 { margin: 0; }
 .resumo-canastra tr.total td { border-top: 2px solid rgba(255, 255, 255, 0.25); }
 .mesa.linha .leque { --cw: calc(var(--cw-base) * 0.36); width: calc(var(--cw-base) * 1.05); height: calc(var(--cw-base) * 0.36 * 1.42 + 6px); }
 .mesa.linha .placa { font-size: max(0.78em, calc(var(--cw-base) * 0.14)); }
+
+/* ---------- Online ---------- */
+.campo.largo { width: 100%; }
+.dica { margin: 0 0 0.6em; opacity: 0.75; font-size: 0.9em; }
+.erro { color: #ff8a80; font-weight: 700; text-align: center; min-height: 1.2em; margin: 0; }
+.largo { width: 100%; }
+.linha-entrar { display: flex; gap: 0.5em; }
+.campo.codigo { flex: 1; text-transform: uppercase; letter-spacing: 0.3em; font-weight: 800; text-align: center; font-size: 1.2em; }
+.centro-texto { text-align: center; }
+.codigo-grande { font-size: 2.6em; font-weight: 900; letter-spacing: 0.25em; color: var(--ouro); margin: 0.1em 0 0.4em; }
+.lista-sala { list-style: none; padding: 0; margin: 0; }
+.lista-sala li { padding: 0.45em 0; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.lista-sala li:first-child { border-top: none; }
+.tag { font-size: 0.75em; background: rgba(255, 255, 255, 0.15); padding: 1px 7px; border-radius: 8px; margin-left: 0.3em; }
+.resumo-jogo { font-weight: 700; margin: 0 0 0.6em; }
+.aviso-sala { display: flex; align-items: center; justify-content: space-between; gap: 0.6em; background: rgba(255, 213, 79, 0.14); border: 1px solid rgba(255, 213, 79, 0.5); border-radius: 0.9em; padding: 0.7em 0.9em; }

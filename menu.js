@@ -5,18 +5,18 @@ import { htmlCarta, esc, mostrarRegras, desativarMesas } from './comum.js';
 const NOMES_JOGO = { cacheta: 'Cacheta', copas: 'Copas', canastra: 'Canastra' };
 
 // Quantos jogadores no total, conforme o jogo e as opções.
-export function totalDeJogadores(cfg) {
-  if (cfg.jogo === 'copas') return 4;
-  if (cfg.jogo === 'canastra') return cfg.canastraModo === 2 ? 2 : 4;
-  return cfg.humanos.length + cfg.nBots;
+// h = quantas pessoas (no online, quem está na sala).
+export function botsDaPartida(cfg, h = cfg.humanos.length) {
+  if (cfg.jogo === 'cacheta') return Math.max(h === 1 ? 1 : 0, Math.min(6 - h, cfg.nBots));
+  const total = cfg.jogo === 'copas' ? 4 : cfg.canastraModo === 2 ? 2 : 4;
+  return Math.max(0, total - h);
 }
 
-export function botsDaPartida(cfg) {
-  if (cfg.jogo === 'cacheta') return cfg.nBots;
-  return Math.max(0, totalDeJogadores(cfg) - cfg.humanos.length);
+export function totalDeJogadores(cfg, h = cfg.humanos.length) {
+  return h + botsDaPartida(cfg, h);
 }
 
-export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJogar }) {
+export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJogar, sala = null, aoOnline, aoVoltarSala }) {
   desativarMesas();
   const cfg = JSON.parse(JSON.stringify(config));
   const seg = (grupo, valores, atual) =>
@@ -33,7 +33,7 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
   const maxHumanos = () => (cfg.jogo === 'canastra' ? (cfg.canastraModo === 2 ? 2 : 4) : 4);
   const ajustar = () => {
     if (cfg.humanos.length > maxHumanos()) cfg.humanos = cfg.humanos.slice(0, maxHumanos());
-    if (cfg.jogo === 'cacheta') {
+    if (cfg.jogo === 'cacheta' && !sala) {
       const h = cfg.humanos.length;
       cfg.nBots = Math.max(h === 1 ? 1 : 0, Math.min(6 - h, cfg.nBots));
     }
@@ -43,14 +43,15 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
   const desenhar = () => {
     ajustar();
     const h = cfg.humanos.length;
-    const nBots = botsDaPartida(cfg);
+    const hEfetivo = sala ? 1 + sala.amigos : h;
+    const nBots = botsDaPartida(cfg, hEfetivo);
     const nomes = cfg.humanos
       .map((n, i) => `<input class="campo" data-humano="${i}" maxlength="12" value="${esc(n)}" placeholder="Jogador ${i + 1}">`)
       .join('');
     let botsHtml;
     if (cfg.jogo === 'cacheta') {
       const ops = [];
-      for (let n = h === 1 ? 1 : 0; n <= 6 - h; n++) ops.push([n, n]);
+      for (let n = hEfetivo === 1 ? 1 : 0; n <= 6 - hEfetivo; n++) ops.push([n, n]);
       botsHtml = seg('nBots', ops, cfg.nBots);
     } else {
       botsHtml = `<div class="info-bots">${nBots ? nBots : 'Nenhum'}</div>`;
@@ -74,10 +75,14 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
         ${seg('jogo', Object.entries(NOMES_JOGO), cfg.jogo)}
         <section class="cartao">
           ${cfg.jogo === 'canastra' ? `<h2>Formato</h2>${seg('canastraModo', [[2, '1 contra 1'], [4, 'Duplas']], cfg.canastraModo)}` : ''}
-          <h2>Pessoas</h2>
+          ${
+            sala
+              ? ''
+              : `<h2>Pessoas</h2>
           ${seg('humanos', pessoas, h)}
-          ${h > 1 ? `<div class="nomes">${nomes}</div>` : ''}
-          ${cfg.jogo === 'canastra' && cfg.canastraModo === 4 && h === 2 ? seg('juntos', [['sim', 'Na mesma dupla'], ['nao', 'Uma contra a outra']], cfg.juntos ? 'sim' : 'nao') : ''}
+          ${h > 1 ? `<div class="nomes">${nomes}</div>` : ''}`
+          }
+          ${cfg.jogo === 'canastra' && cfg.canastraModo === 4 && hEfetivo === 2 ? seg('juntos', [['sim', 'Na mesma dupla'], ['nao', 'Uma contra a outra']], cfg.juntos ? 'sim' : 'nao') : ''}
           <h2>Bots</h2>
           ${botsHtml}
           ${nBots > 1 ? `<label class="linha-check"><input type="checkbox" id="mesmo" ${cfg.mesmoNivel ? 'checked' : ''}> Mesmo nível para todos</label>` : ''}
@@ -86,10 +91,15 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
           <h2>Velocidade</h2>
           ${seg('velocidade', [['normal', 'Normal'], ['rapida', 'Rápida']], cfg.velocidade)}
         </section>
-        <button class="botao principal grande" id="jogar">Jogar</button>
+        ${
+          sala
+            ? `<div class="aviso-sala"><span>Sala <b>${esc(sala.codigo)}</b> aberta · ${sala.amigos} ${sala.amigos === 1 ? 'amigo' : 'amigos'}</span><button class="botao principal" id="voltar-sala">Voltar à sala</button></div>`
+            : `<button class="botao principal grande" id="jogar">Jogar</button>
+        <button class="botao" id="online">Jogar online</button>`
+        }
         <button class="botao" id="regras">Regras</button>
         ${
-          h === 1 && nBots
+          h === 1 && nBots && !sala
             ? `<section class="cartao stats">
           <h2>Estatísticas · ${NOMES_JOGO[cfg.jogo]}</h2>
           <table class="tabela">
@@ -148,7 +158,13 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
         desenhar();
       });
     }
-    raiz.querySelector('#jogar').addEventListener('click', () => aoJogar(cfg));
+    const ligar = (sel, f) => {
+      const el = raiz.querySelector(sel);
+      if (el) el.addEventListener('click', f);
+    };
+    ligar('#jogar', () => aoJogar(cfg));
+    ligar('#online', () => aoOnline(cfg));
+    ligar('#voltar-sala', () => aoVoltarSala(cfg));
     raiz.querySelector('#regras').addEventListener('click', () => mostrarRegras(raiz.querySelector('#camada'), regrasDe(cfg.jogo)));
   };
   desenhar();

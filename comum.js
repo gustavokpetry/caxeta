@@ -548,6 +548,7 @@ export class MesaBase {
   // -------------------------------------------------------------------------
   // Modais
   // -------------------------------------------------------------------------
+  // Online, o resumo fecha sozinho depois de alguns segundos, para ninguém travar a mesa.
   mostrarResumo({ titulo, corpo, botao }) {
     const camada = this.$('#camada');
     camada.innerHTML = `<div class="modal"><div class="caixa resumo">
@@ -556,10 +557,22 @@ export class MesaBase {
       <button class="botao principal grande" id="continuar">${botao}</button>
     </div></div>`;
     return new Promise((resolve) => {
-      camada.querySelector('#continuar').addEventListener('click', () => {
+      const btn = camada.querySelector('#continuar');
+      let timer = null;
+      const fechar = () => {
+        clearInterval(timer);
         camada.innerHTML = '';
         resolve();
-      });
+      };
+      btn.addEventListener('click', fechar);
+      if (this.online) {
+        let resta = 15;
+        timer = setInterval(() => {
+          resta--;
+          if (resta <= 0 || !btn.isConnected) fechar();
+          else btn.textContent = `${botao} (${resta})`;
+        }, 1000);
+      }
     });
   }
 
