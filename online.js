@@ -9,7 +9,8 @@ import { validarFoto } from './arte.js';
 
 const PREFIXO = 'cartas-gkp-';
 // Aumente quando a conversa entre os aparelhos mudar: versões diferentes não jogam juntas.
-export const VERSAO_REDE = 10;
+export const VERSAO_REDE = 11;
+const MAX_AMIGOS = 9; // quem não couber na mesa assiste
 const LETRAS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 export function gerarCodigo() {
@@ -125,6 +126,10 @@ export class Sala {
     this.foto = '';
     this.lobbyExtra = {};
     this.assento = null; // lugar do anfitrião na mesa, durante uma partida
+    this.assiste = false; // o anfitrião prefere só olhar
+    this.escolhas = new Map(); // chave -> prefere assistir
+    this.palco = null; // recebe quem chega no meio de uma partida
+    this.jogam = null; // lista de quem vai jogar (null = anfitrião), para o lobby
     this.sons = new Map(); // sons próprios já recebidos dos convidados
   }
 
@@ -158,8 +163,9 @@ export class Sala {
       } else m.dados = this.sons.get(m.som);
       if (!m.dados) return;
     }
-    if (m.tipo === 'papel' && (!(m.desenho || m.imagem) || !c.jogando || m.para === c.assento)) return;
-    if (['objeto', 'palpite', 'duelo'].includes(m.tipo) && (!c.jogando || m.para === c.assento)) return;
+    if (m.tipo === 'papel' && (!(m.desenho || m.imagem) || !(c.jogando || c.assistindo) || (c.jogando && m.para === c.assento))) return;
+    if (m.tipo === 'objeto' && (!(c.jogando || c.assistindo) || (c.jogando && m.para === c.assento))) return;
+    if (['palpite', 'duelo'].includes(m.tipo) && (!c.jogando || m.para === c.assento)) return;
     if (m.tipo !== 'duelo' && !c.limite.pode(m.tipo)) return;
     const pronta = { ...m, nome: c.nome, assento: c.jogando ? c.assento : null };
     this.repassar(pronta, c);
@@ -247,13 +253,14 @@ export class Sala {
         // A mesma pessoa voltando: a conexão antiga sai de cena.
         const velho = convidado.chave && this.convidados.find((c) => c.chave === convidado.chave);
         if (velho) this.remover(velho);
-        if (this.convidados.filter((c) => c.ativo).length >= 5) {
+        if (this.convidados.filter((c) => c.ativo).length >= MAX_AMIGOS) {
           conn.send({ t: 'cheia' });
           setTimeout(() => conn.close(), 300);
           return;
         }
         convidado.nome = this.nomeLivre(String(msg.nome || 'Amigo').trim().slice(0, 12) || 'Amigo');
         convidado.foto = validarFoto(msg.foto) ? msg.foto : '';
+        convidado.assiste = !!this.escolhas.get(convidado.chave);
         convidado.ativo = true;
         this.convidados.push(convidado);
         const lugar = convidado.chave && this.remotos.find((r) => r.chave === convidado.chave);
@@ -261,6 +268,15 @@ export class Sala {
           lugar.retomar(convidado);
           return;
         }
+        this.enviarLobby();
+        if (this.palco) this.palco(convidado);
+        this.aoMudar();
+        return;
+      }
+      if (msg.t === 'assistir') {
+        if (!convidado.ativo) return;
+        convidado.assiste = !!msg.v;
+        this.escolhas.set(convidado.chave, convidado.assiste);
         this.enviarLobby();
         this.aoMudar();
         return;
@@ -286,8 +302,9 @@ export class Sala {
 
   enviarLobby(resumo = null) {
     if (resumo !== null) this.resumo = resumo;
-    const pessoas = [{ nome: this.nome, foto: this.foto }, ...this.ativos().map((c) => ({ nome: c.nome, foto: c.foto }))];
-    for (const c of this.ativos()) if (!c.jogando) c.conn.send({ t: 'lobby', pessoas, resumo: this.resumo || '', ...this.lobbyExtra });
+    const joga = (c) => (this.jogam ? this.jogam.includes(c) : true);
+    const pessoas = [{ nome: this.nome, foto: this.foto, joga: joga(null) }, ...this.ativos().map((c) => ({ nome: c.nome, foto: c.foto, joga: joga(c) }))];
+    for (const c of this.ativos()) if (!c.jogando) c.conn.send({ t: 'lobby', pessoas, assiste: c.assiste, resumo: this.resumo || '', ...this.lobbyExtra });
   }
 
   fechar() {
@@ -309,6 +326,17 @@ const semHistorico = (v) => ({ ...v, historico: undefined });
 export function retrato(partida, assento) {
   return {
     visao: semHistorico(partida.visaoDe(assento)),
+    vencedores: partida.vencedores || null,
+  };
+}
+
+// O que a plateia recebe: a mesa vista do lugar 0, sem nada que só ele saiba.
+export function retratoPlateia(partida) {
+  const v = semHistorico(partida.visaoDe(0));
+  // No 21 as mãos são abertas para todos.
+  const mao = v.jogo === 'vinteum' ? v.mao : v.mao.map((_, k) => ({ id: -1 - k, valor: 2, naipe: 'P', a: 0, b: 0, coringa: false, cor: null, tipo: 'coringa' }));
+  return {
+    visao: { ...v, mao, maosVistas: null, passe: null, maoParceiro: null, legais: [], minhaReceita: null },
     vencedores: partida.vencedores || null,
   };
 }
@@ -338,7 +366,7 @@ export class AgenteRemoto {
     };
     this.ligar(convidado);
     // Repassa os métodos da interface de jogador de todos os jogos.
-    for (const metodo of ['decidirJogarOuCorrer', 'escolherCompra', 'escolherDescarte', 'quererFurar', 'escolherPasse', 'escolherCarta', 'escolherAcao', 'escolherTruco', 'responderTruco', 'decidirOnze', 'escolherPedra', 'apostar21', 'jogar21']) {
+    for (const metodo of ['decidirJogarOuCorrer', 'escolherCompra', 'escolherDescarte', 'quererFurar', 'escolherPasse', 'escolherCarta', 'escolherAcao', 'escolherTruco', 'responderTruco', 'decidirOnze', 'escolherPedra', 'apostar21', 'jogar21', 'jogarUltima', 'reagirUltima', 'darLance', 'usarReceita']) {
       this[metodo] = (v, sinal) => this.pedir(metodo, v, sinal);
     }
   }

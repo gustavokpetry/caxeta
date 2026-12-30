@@ -1,6 +1,6 @@
 // sw.js — service worker: guarda o jogo no aparelho para funcionar offline.
 // A CADA ATUALIZAÇÃO do jogo, aumente o número da versão (v1 -> v2 -> v3...).
-const VERSAO = 'cacheta-v11';
+const VERSAO = 'cacheta-v12';
 
 const ARQUIVOS = [
   './',
@@ -33,6 +33,12 @@ const ARQUIVOS = [
   './ui-domino.js',
   './vinteum.js',
   './ui-vinteum.js',
+  './ultima.js',
+  './ui-ultima.js',
+  './leilao.js',
+  './ui-leilao.js',
+  './leilao-dinheiro.webp',
+  './leilao-animais.webp',
   './letreiro.woff2',
   './texto-500.woff2',
   './texto-700.woff2',

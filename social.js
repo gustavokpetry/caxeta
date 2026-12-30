@@ -692,7 +692,8 @@ export class Social {
 
   // Todos veem a bolinha voar; só quem foi acertado recebe o desenho.
   async voarPapel(m) {
-    const de = m.assento === undefined || m.assento === null ? null : this.rectDe(m.assento);
+    // Quem está na plateia joga de fora da mesa, de baixo da tela.
+    const de = m.assento === undefined || m.assento === null ? { left: window.innerWidth / 2 - 20, top: window.innerHeight, width: 40, height: 40 } : this.rectDe(m.assento);
     const para = this.rectDe(m.para);
     if (de && para) {
       const b = document.createElement('div');

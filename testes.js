@@ -15,6 +15,8 @@ import { PartidaCopas, criarBotCopas, cartasValidas, vencedorDaVaza, criarBaralh
 import { PartidaTruco, criarBotTruco, manilhaDe, forcaTruco, resultadoVaza, vencedorDaMao, criarBaralhoTruco } from './truco.js';
 import { PartidaDomino, criarBotDomino, criarPedras, formaDaBatida, legaisDe, quemSai, dispor } from './domino.js';
 import { PartidaVinteum, criarBotVinteum, totalDe, pagamento, ehNatural, ajustarAposta, estrategiaBasica } from './vinteum.js';
+import { PartidaUltima, criarBotUltima, criarBaralhoUltima, MODOS, serve, opcoesValidas } from './ultima.js';
+import { PartidaLeilao, criarBotLeilao, criarAnimais, criarDinheiro, classificarLances } from './leilao.js';
 import { PartidaCanastra, criarBotCanastra, analisarJogo } from './canastra.js';
 
 // Cartas por texto: "7C" = 7 de copas, "AE" = Ás de espadas, "10O", "KP", "X" = coringa.
@@ -539,6 +541,95 @@ export async function rodarTestes(relatar) {
     }
     checar('21', '60 partidas de bots, 2 a 6 jogadores', !erro, erro || '');
     checar('21', 'a carta fechada da banca não vai para os jogadores', !vazou);
+  }
+
+  // --- Última! -------------------------------------------------------------------
+  {
+    const n = (cor, num) => ({ cor, tipo: 'n', num });
+    const mais = (cor, qt) => ({ cor, tipo: 'mais', qt });
+    const o = opcoesValidas({ acumula: true });
+    checar('Última!', 'serve: cor, número, figura e curinga', serve(n(0, 5), n(0, 9), 0, 0, o) && serve(n(1, 9), n(0, 9), 0, 0, o) && !serve(n(1, 5), n(0, 9), 0, 0, o) && serve({ cor: 1, tipo: 'pula' }, { cor: 0, tipo: 'pula' }, 0, 0, o) && serve({ cor: null, tipo: 'coringa' }, n(0, 9), 0, 0, o));
+    checar('Última!', 'depois do curinga vale a cor pedida', serve(n(2, 1), { cor: null, tipo: 'coringa' }, 2, 0, o) && !serve(n(1, 1), { cor: null, tipo: 'coringa' }, 2, 0, o));
+    checar('Última!', 'acumular: só + igual ou maior', serve(mais(1, 2), mais(0, 2), 0, 2, o) && serve(mais(null, 4), mais(0, 2), 0, 2, o) && !serve(mais(0, 2), mais(null, 4), 0, 4, o) && !serve(n(0, 1), mais(0, 2), 0, 2, o) && !serve(mais(1, 2), mais(0, 2), 0, 2, opcoesValidas({ acumula: false })));
+    checar('Última!', 'o Sem dó liga as próprias regras', (() => { const x = opcoesValidas({ modo: 'semdo', acumula: false }); return x.acumula && x.sete && x.ateServir && !x.corte; })());
+
+    // Quem não grita e é pego compra 2; quem grita depois, mas antes, se salva.
+    const cena = async (reacoes) => {
+      const c = (id, cor, num) => ({ id, faces: [n(cor, num)] });
+      const p = new PartidaUltima({ rng: criarRng(3), jogadores: [0, 1].map((i) => ({ nome: `${i}`, agente: { reagirUltima: () => reacoes[i] } })) });
+      p.monte = [c(50, 1, 1), c(51, 1, 2), c(52, 1, 3)];
+      p.descarte = [c(1, 0, 5)];
+      p.cor = 0;
+      p.jogadores[0].mao = [c(2, 0, 6), c(3, 1, 9)];
+      p.jogadores[1].mao = [c(4, 2, 2), c(5, 2, 3)];
+      await p.baixar(0, { id: 2 });
+      return p.jogadores[0].mao.length;
+    };
+    checar('Última!', 'esqueceu de gritar: pego compra 2, quem grita a tempo não', (await cena([null, { tipo: 'pegar' }])) === 3 && (await cena([{ tipo: 'gritar' }, null])) === 1 && (await cena([null, null])) === 1);
+
+    for (const modo of Object.keys(MODOS)) {
+      const T = criarBaralhoUltima(modo).length;
+      let erro = null;
+      for (let k = 0; k < 14; k++) {
+        const rng = criarRng(2000 + k);
+        const q = 2 + (k % 5);
+        try {
+          const p = new PartidaUltima({
+            rng,
+            opcoes: { modo, acumula: k % 2 === 0, sete: k % 3 === 0, corte: k % 3 === 1, ateServir: k % 4 === 1, duplas: k % 7 === 2, vitorias: 1 + (k % 2) },
+            jogadores: Array.from({ length: q }, (_, i) => ({ nome: `B${i}`, agente: criarBotUltima(1 + (i % 3), { rng, escalaTempo: 0 }) })),
+            aoEvento: (e, x) => {
+              if (e.tipo === 'partidaInicio') return;
+              if (x.monte.length + x.descarte.length + x.jogadores.reduce((s2, j) => s2 + j.mao.length, 0) !== T) erro = 'sumiu carta em ' + e.tipo;
+              if (modo === 'semdo' && x.jogadores.some((j) => j.mao.length > 25)) erro = 'mais de 25 cartas';
+            },
+          });
+          const v = await p.jogar();
+          if (!v.length) erro = 'sem vencedor';
+        } catch (err) {
+          erro = err.message;
+        }
+      }
+      checar('Última!', `${MODOS[modo].nome}: 14 partidas de bots terminam`, !erro, erro || '');
+    }
+  }
+
+  // --- Leilão ---------------------------------------------------------------------
+  {
+    checar('Leilão', '60 cartas de dinheiro e 74 animais, 2 Chupacabras', criarDinheiro().length === 60 && criarAnimais().length === 74 && criarAnimais().filter((x) => x.chupa).length === 2);
+    const L = (...l) => classificarLances(l.map(([naipe, valor], jogador) => ({ jogador, carta: { naipe, valor } })))[0].jogador;
+    checar('Leilão', 'valor decide primeiro', L([3, 5], [0, 6], [2, 4]) === 1);
+    checar('Leilão', 'empate: euro > dólar > real > kwanza', L([0, 1], [3, 9], [2, 9]) === 1 && L([3, 1], [1, 9], [2, 9]) === 2);
+    checar('Leilão', 'a moeda de quem inicia vira a mais forte', L([0, 9], [3, 9], [2, 9]) === 0);
+    const p0 = new PartidaLeilao({ rng: criarRng(1), jogadores: [0, 1, 2].map((i) => ({ nome: `${i}`, agente: {} })) });
+    const bicho = (nome) => criarAnimais().find((x) => x.nome === nome);
+    p0.jogadores[0].colecao = [bicho('Touro'), bicho('Gato')];
+    p0.premio = [bicho('Chupacabra')];
+    await p0.entregar(p0.jogadores[0]);
+    checar('Leilão', 'Chupacabra devora o melhor e vale -5', p0.pontosDe(p0.jogadores[0]) === -3 && p0.jogadores[0].devorados[0].nome === 'Touro');
+    let erro = null;
+    for (let k = 0; k < 40; k++) {
+      const rng = criarRng(3000 + k);
+      const q = 3 + (k % 4);
+      let rodadas = 0;
+      try {
+        const p = new PartidaLeilao({
+          rng,
+          opcoes: { receita: k % 2 ? 'secreta' : 'publica', efeito: k % 3 ? 'carta' : 'anular', inicia: k % 5 ? 'proximo' : 'vencedor', rodadas: k % 4 === 3 ? 8 : 0 },
+          jogadores: Array.from({ length: q }, (_, i) => ({ nome: `B${i}`, agente: criarBotLeilao(1 + (i % 3), { rng, escalaTempo: 0 }) })),
+          aoEvento: (e, x) => {
+            if (e.tipo === 'leilaoFim') rodadas++;
+            if (e.tipo === 'receita' && e.jogador === e.alvo) erro = 'usou contra si mesmo';
+            if (e.tipo === 'leilaoAberto' && x.visaoDe(0).lances) erro = 'lance à vista antes da hora';
+          },
+        });
+        await p.jogar();
+        if (rodadas !== (k % 4 === 3 ? Math.min(8, 60 / q) : 60 / q)) erro = `${rodadas} rodadas com ${q}`;
+      } catch (err) {
+        erro = err.message;
+      }
+    }
+    checar('Leilão', '40 partidas de bots, 3 a 6 jogadores', !erro, erro || '');
   }
 
   return { total, falhas };

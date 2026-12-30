@@ -132,6 +132,11 @@ export class MesaBase {
     this.humanos = humanos;
     this.multi = humanos.length > 1;
     this.viewer = humanos[0];
+    // Plateia: vê a mesa de um lugar, com a mão fechada, e nunca é chamada de "você".
+    if (this.espectador) {
+      this.humanos = [];
+      this.multi = true;
+    }
     this.maoVisivel = !this.multi;
     this.niveis = niveis;
     this.escala = escala;
@@ -142,8 +147,9 @@ export class MesaBase {
     this.furando = new Set();
     this.gesto = null;
     this.raiz.innerHTML = `
-    <div class="tela jogo">
+    <div class="tela jogo ${this.espectador ? 'assistindo' : ''}">
       <div class="area" id="area">
+        ${this.espectador ? `<div class="faixa-plateia">Na plateia, ao lado de ${esc(partida.jogadores[humanos[0]].nome)}</div>` : ''}
         <div class="cantos">
           <button class="icone" id="sair" aria-label="Sair">✕</button>
           <div class="cantos-dir">
@@ -698,7 +704,7 @@ export class MesaBase {
       };
       btn.addEventListener('click', fechar);
       if (this.online) {
-        let resta = 15;
+        let resta = this.espectador ? 6 : 15;
         timer = setInterval(() => {
           resta--;
           if (resta <= 0 || !btn.isConnected) fechar();

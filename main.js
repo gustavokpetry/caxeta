@@ -14,8 +14,12 @@ import { PartidaDomino, criarBotDomino } from './domino.js';
 import { UIDomino, REGRAS_DOMINO } from './ui-domino.js';
 import { PartidaVinteum, criarBotVinteum } from './vinteum.js';
 import { UIVinteum, REGRAS_VINTEUM } from './ui-vinteum.js';
-import { mostrarInicio, mostrarMenu, totalDeJogadores, botsDaPartida, NOMES_JOGO, FORMATO } from './menu.js';
-import { Sala, Convidado, AgenteRemoto, PartidaEspelho, retrato } from './online.js';
+import { PartidaUltima, criarBotUltima, MODOS, opcoesValidas } from './ultima.js';
+import { UIUltima, REGRAS_ULTIMA } from './ui-ultima.js';
+import { PartidaLeilao, criarBotLeilao, opcoesLeilao } from './leilao.js';
+import { UILeilao, REGRAS_LEILAO } from './ui-leilao.js';
+import { mostrarInicio, mostrarMenu, totalDeJogadores, botsDaPartida, maxNaMesa, emDuplas, NOMES_JOGO, FORMATO } from './menu.js';
+import { Sala, Convidado, AgenteRemoto, PartidaEspelho, retrato, retratoPlateia } from './online.js';
 import { Social } from './social.js';
 import { duelo } from './sinuca.js';
 import { lerRanking, somar, apagarRanking, htmlRanking } from './ranking.js';
@@ -36,6 +40,8 @@ const CONFIG_PADRAO = {
   canastraModo: 4,
   trucoModo: 2,
   dominoModo: 2,
+  ultima: opcoesValidas(),
+  leilao: opcoesLeilao(),
   torneioJogos: ['truco', 'cacheta', 'copas', 'canastra'],
   emTorneio: false,
   juntos: true,
@@ -48,7 +54,7 @@ const STATS_PADRAO = {
   porNivel: { 1: { p: 0, v: 0 }, 2: { p: 0, v: 0 }, 3: { p: 0, v: 0 } },
 };
 // A Cacheta mantém a chave antiga, para não perder as estatísticas já salvas.
-const CHAVE_STATS = { cacheta: 'cacheta.stats', copas: 'copas.stats', canastra: 'canastra.stats', truco: 'truco.stats', domino: 'domino.stats', vinteum: 'vinteum.stats' };
+const CHAVE_STATS = { cacheta: 'cacheta.stats', copas: 'copas.stats', canastra: 'canastra.stats', truco: 'truco.stats', domino: 'domino.stats', vinteum: 'vinteum.stats', ultima: 'ultima.stats', leilao: 'leilao.stats' };
 const EM_DUPLA = ['canastra', 'truco', 'domino']; // com 4 jogam duplas; nunca terminam empatados
 
 const JOGOS = {
@@ -58,6 +64,8 @@ const JOGOS = {
   truco: { UI: UITruco, regras: REGRAS_TRUCO, Partida: PartidaTruco, criarBot: criarBotTruco },
   domino: { UI: UIDomino, regras: REGRAS_DOMINO, Partida: PartidaDomino, criarBot: criarBotDomino },
   vinteum: { UI: UIVinteum, regras: REGRAS_VINTEUM, Partida: PartidaVinteum, criarBot: criarBotVinteum },
+  ultima: { UI: UIUltima, regras: REGRAS_ULTIMA, Partida: PartidaUltima, criarBot: criarBotUltima },
+  leilao: { UI: UILeilao, regras: REGRAS_LEILAO, Partida: PartidaLeilao, criarBot: criarBotLeilao },
 };
 
 const copia = (o) => JSON.parse(JSON.stringify(o));
@@ -83,6 +91,8 @@ const lerConfig = () => {
   const c = ler(CHAVE_CONFIG, CONFIG_PADRAO);
   if (!Array.isArray(c.humanos) || !c.humanos.length) c.humanos = ['Você'];
   if (!JOGOS[c.jogo]) c.jogo = 'cacheta';
+  c.ultima = { ...opcoesValidas(), ...(c.ultima && typeof c.ultima === 'object' ? c.ultima : {}) };
+  c.leilao = { ...opcoesLeilao(), ...(c.leilao && typeof c.leilao === 'object' ? c.leilao : {}) };
   c.torneioJogos = (Array.isArray(c.torneioJogos) ? c.torneioJogos : []).filter((j) => JOGOS[j]);
   return c;
 };
@@ -126,6 +136,7 @@ function contarSocial(m) {
 function contarEvento(e, nomes) {
   const quem = nomes[e.jogador];
   if (e.tipo === 'bateu' && quem) somar(quem, e.furou ? 'furos' : 'batidas');
+  if (e.tipo === 'receita' && quem) somar(quem, 'receitas');
   if (e.tipo === 'truco' && quem) somar(quem, 'trucos');
   if (e.tipo === 'distribuiu') for (const i of e.naturais) if (nomes[i]) somar(nomes[i], 'naturais');
   if (e.tipo === 'decisoes') {
@@ -150,7 +161,7 @@ function abrirSocial(ligacao, nome) {
     if (social) social.mostrar(m);
   };
   if (social) return; // voltou para a sala: o chat continua de onde estava
-  const meuAssento = () => (mesaAtual ? mesaAtual.viewer : null);
+  const meuAssento = () => (mesaAtual && !mesaAtual.espectador ? mesaAtual.viewer : null);
   const rectDe = (i) => {
     try {
       return mesaAtual && mesaAtual.rectJogador(i);
@@ -174,7 +185,8 @@ function enviarSocial(m) {
 }
 
 // Ligações da mesa com o resto do app, iguais para anfitrião e convidado.
-function prepararMesa(ui, { online, tempo, fotos = {} }) {
+function prepararMesa(ui, { online, tempo, fotos = {}, espectador = false }) {
+  ui.espectador = espectador;
   ui.online = online;
   ui.tempo = tempo;
   ui.fotos = new Map(Object.entries(fotos).map(([i, f]) => [Number(i), f]));
@@ -219,7 +231,7 @@ function configurar() {
     statsDe: (jogo) => ler(CHAVE_STATS[jogo], STATS_PADRAO),
     nomesBots: NOMES_BOTS,
     regrasDe: (jogo) => JOGOS[jogo].regras,
-    sala: sala ? { codigo: sala.codigo, amigos: sala.ativos().length } : null,
+    sala: sala ? { codigo: sala.codigo, amigos: sala.ativos().length, jogam: quemJoga(lerConfig()).length } : null,
     aoJogar: guardar((cfg) => jogar(cfg)),
     aoOnline: guardar(() => telaOnline()),
     aoVoltarSala: guardar(() => telaSala()),
@@ -229,23 +241,23 @@ function configurar() {
 
 // Lugares das pessoas na mesa. Nos jogos em dupla, 2 pessoas podem ser parceiras (0 e 2).
 function lugaresDasPessoas(cfg, h, total) {
-  if (EM_DUPLA.includes(cfg.jogo) && total === 4 && h === 2 && cfg.juntos) return [0, 2];
+  if ((EM_DUPLA.includes(cfg.jogo) || emDuplas(cfg)) && total === 4 && h === 2 && cfg.juntos) return [0, 2];
   return Array.from({ length: h }, (_, i) => i);
 }
 
-// Problema que impede começar (ou null).
-function problemaDaMesa(cfg, h) {
-  if (cfg.emTorneio) return h > 4 ? 'O torneio é para até 4 pessoas.' : null;
-  const max = FORMATO[cfg.jogo] ? cfg[FORMATO[cfg.jogo]] : { copas: 4, cacheta: 6, vinteum: 6 }[cfg.jogo];
-  if (h <= max) return null;
-  return max < 4 ? `Nesse formato cabem só ${max} pessoas. Mude o formato do jogo.` : `${NOMES_JOGO[cfg.jogo]} é para até ${max} pessoas.`;
+// Quem joga e quem assiste, na ordem da sala. null é o anfitrião.
+// Quem pediu para olhar, ou não coube na mesa, vai para a plateia.
+function quemJoga(cfg) {
+  const querem = [null, ...sala.ativos()].filter((c) => !(c ? c.assiste : sala.assiste));
+  return querem.slice(0, cfg.emTorneio ? 4 : maxNaMesa(cfg));
 }
+const pessoaDaSala = (c) => (c ? { nome: c.nome, convidado: c, chave: c.chave } : { nome: sala.nome, local: true });
 
 // Monta os lugares de uma partida avulsa.
 // Lugar: { nome, nivel (null = pessoa), convidado?, local? }
 function montarLugares(cfg, online) {
   const pessoas = online
-    ? [{ nome: sala.nome, local: true }, ...sala.ativos().map((c) => ({ nome: c.nome, convidado: c }))]
+    ? quemJoga(cfg).map(pessoaDaSala)
     : cfg.humanos.map((n, i) => ({ nome: String(n || '').trim() || `Jogador ${i + 1}`, local: true }));
   const total = totalDeJogadores(cfg, pessoas.length);
   const onde = lugaresDasPessoas(cfg, pessoas.length, total);
@@ -274,8 +286,9 @@ async function disputar(cfg, lugares, { online = false, opcoes = {}, torneio = f
     });
   }
   const ui = new def.UI(raiz);
-  prepararMesa(ui, { online, tempo: cfg.tempo, fotos });
-  if (online) sala.assento = locais[0];
+  const soOlho = !locais.length; // o anfitrião está na plateia da própria sala
+  prepararMesa(ui, { online, tempo: cfg.tempo, fotos, espectador: soOlho });
+  if (online) sala.assento = soOlho ? null : locais[0];
   const remotos = [];
   const jogadores = lugares.map((l, i) => {
     let agente;
@@ -298,12 +311,27 @@ async function disputar(cfg, lugares, { online = false, opcoes = {}, torneio = f
   const gente = lugares.filter((l) => l.nivel === null).length > 1;
   const nomes = lugares.map((l) => (gente && l.nivel === null ? l.nome : null));
   const saidas = []; // Cacheta: quem foi eliminado, na ordem
+  // Plateia: recebe tudo, mas a partida nunca espera por ela.
+  const plateia = new Set();
+  const paraPlateia = (msg) => {
+    for (const c of plateia) {
+      if (c.removido) plateia.delete(c);
+      else {
+        try {
+          c.conn.send(msg);
+        } catch {
+          plateia.delete(c);
+        }
+      }
+    }
+  };
   const partida = new def.Partida({
     jogadores,
-    opcoes: { ...(cfg.jogo === 'cacheta' ? { coringas: cfg.coringas !== false } : {}), ...opcoes },
+    opcoes: { ...(cfg.jogo === 'cacheta' ? { coringas: cfg.coringas !== false } : {}), ...(cfg.jogo === 'ultima' ? cfg.ultima : cfg.jogo === 'leilao' ? cfg.leilao : {}), ...opcoes },
     aoEvento: (e, p) => {
       if (gente) contarEvento(e, nomes);
       if (e.tipo === 'rodadaFim' && e.eliminados.length) saidas.push(e.eliminados.slice());
+      if (plateia.size) paraPlateia({ t: 'evento', n: 0, e, s: retratoPlateia(p) });
       return Promise.all([ui.onEvento(e, p), ...remotos.map((r) => r.evento(e, p))]);
     },
   });
@@ -316,7 +344,24 @@ async function disputar(cfg, lugares, { online = false, opcoes = {}, torneio = f
     };
     comecarRemoto(r);
   }
+  const receberPlateia = (c) => {
+    c.assistindo = true;
+    plateia.add(c);
+    const s = retratoPlateia(partida);
+    c.conn.send({ t: 'inicio', plateia: true, jogo: cfg.jogo, assento: 0, niveis, escala, tempo: 0, fotos, s });
+  };
+  if (online) {
+    for (const c of sala.ativos()) if (!remotos.some((r) => r.c === c)) receberPlateia(c);
+    sala.palco = (c) => {
+      receberPlateia(c);
+      ui.toast && ui.toast(`${c.nome} chegou na plateia`, 1800);
+    };
+  }
   const encerrarRemotos = (msg) => {
+    paraPlateia(typeof msg === 'function' ? { ...msg({ assento: 0 }), s: retratoPlateia(partida) } : msg);
+    for (const c of plateia) c.assistindo = false;
+    plateia.clear();
+    if (sala) sala.palco = null;
     for (const r of remotos) {
       if (!r.substituto) r.enviar(typeof msg === 'function' ? msg(r) : msg);
       r.encerrar();
@@ -325,7 +370,7 @@ async function disputar(cfg, lugares, { online = false, opcoes = {}, torneio = f
   };
   if (online) sala.remotos = remotos;
   ui.iniciarMesa(partida, {
-    humanos: locais,
+    humanos: soOlho ? [0] : locais,
     niveis,
     escala,
     aoSair: () => {
@@ -377,7 +422,7 @@ async function jogar(cfg, online = false) {
     stats.partidas++;
     stats.porNivel[nivelMax].p++;
     const ganhou = vencedores && vencedores.includes(eu);
-    const empate = ganhou && !EM_DUPLA.includes(cfg.jogo) && vencedores.length > 1;
+    const empate = ganhou && !EM_DUPLA.includes(cfg.jogo) && !emDuplas(cfg) && vencedores.length > 1;
     if (ganhou && !empate) {
       stats.vitorias++;
       stats.porNivel[nivelMax].v++;
@@ -400,14 +445,14 @@ async function jogar(cfg, online = false) {
 // ---------------------------------------------------------------------------
 const PONTOS_COLOCACAO = [5, 3, 2, 1];
 // Partidas mais curtas, para o torneio caber numa noite.
-const OPCOES_TORNEIO = { cacheta: { pontosIniciais: 6 }, copas: { limite: 50 }, canastra: { meta: 1500 }, truco: {}, domino: { meta: 4 }, vinteum: { rodadas: 6 } };
+const OPCOES_TORNEIO = { cacheta: { pontosIniciais: 6 }, copas: { limite: 50 }, canastra: { meta: 1500 }, truco: {}, domino: { meta: 4 }, vinteum: { rodadas: 6 }, ultima: { vitorias: 1, duplas: false }, leilao: { rodadas: 8 } };
 
 // Pontos de cada lugar pelo resultado da partida.
 export function pontosDaPartida(jogo, partida, vencedores, saidas) {
   const n = partida.jogadores.length;
   if (EM_DUPLA.includes(jogo)) return partida.jogadores.map((_, i) => (vencedores.includes(i) ? 4 : 1));
   let grupos;
-  if (jogo === 'vinteum') grupos = partida.colocacao();
+  if (jogo === 'vinteum' || jogo === 'ultima' || jogo === 'leilao') grupos = partida.colocacao();
   else if (jogo === 'copas') {
     const valores = [...new Set(partida.jogadores.map((p) => p.pontos))].sort((a, b) => a - b);
     grupos = valores.map((v) => partida.jogadores.filter((p) => p.pontos === v).map((p) => p.indice));
@@ -449,7 +494,7 @@ function telaTorneioConfig() {
             return `<button data-j="${id}" class="${k >= 0 ? 'ativo' : ''}"><b>${k >= 0 ? k + 1 : '+'}</b>${n}</button>`;
           })
           .join('')}</div>
-        <p class="dica">Quatro participantes jogam versões curtas de cada jogo. Em Copas, na Cacheta e no 21, o 1º ganha 5 pontos, depois 3, 2 e 1. No Truco, na Canastra e no Dominó, cada um da dupla vencedora ganha 4, e os outros 1. As duplas mudam a cada jogo.</p>
+        <p class="dica">Quatro participantes jogam versões curtas de cada jogo. Em Copas, na Cacheta, no 21, no Última! e no Leilão, o 1º ganha 5 pontos, depois 3, 2 e 1. No Truco, na Canastra e no Dominó, cada um da dupla vencedora ganha 4, e os outros 1. As duplas mudam a cada jogo.</p>
         ${
           sala
             ? ''
@@ -494,7 +539,7 @@ function telaTorneioConfig() {
 
 async function torneio(cfg, online) {
   const pessoas = online
-    ? [{ nome: sala.nome, local: true }, ...sala.ativos().map((c) => ({ nome: c.nome, chave: c.chave }))]
+    ? quemJoga({ ...cfg, emTorneio: true }).map((c) => (c ? { nome: c.nome, chave: c.chave } : pessoaDaSala(null)))
     : cfg.humanos.map((n, i) => ({ nome: String(n || '').trim() || `Jogador ${i + 1}`, local: true }));
   const gente = pessoas.length > 1;
   const part = pessoas.slice(0, 4).map((p) => ({ ...p, nivel: null, pontos: 0, ultimo: null }));
@@ -722,6 +767,7 @@ function resumoDoJogo(cfg, h) {
   const nBots = botsDaPartida(cfg, h);
   const partes = [NOMES_JOGO[cfg.jogo]];
   if (FORMATO[cfg.jogo]) partes.push({ 2: '1 contra 1', 3: '3 jogadores', 4: 'duplas' }[cfg[FORMATO[cfg.jogo]]]);
+  if (cfg.jogo === 'ultima') partes.push(MODOS[cfg.ultima.modo].nome.toLowerCase(), ...(emDuplas(cfg) ? ['duplas'] : []));
   partes.push(nBots ? `${nBots} ${nBots === 1 ? 'bot' : 'bots'}` : 'sem bots');
   if (cfg.jogo === 'cacheta') partes.push(cfg.coringas ? 'com coringa' : 'sem coringa');
   return partes.join(', ');
@@ -733,8 +779,16 @@ function telaSala() {
   const link = `${location.origin}${location.pathname}?sala=${sala.codigo}`;
   const desenhar = () => {
     const amigos = sala.ativos();
-    const h = 1 + amigos.length;
-    const problema = problemaDaMesa(cfg, h);
+    const jogam = quemJoga(cfg);
+    const h = jogam.length;
+    const problema = h ? '' : 'Alguém precisa jogar.';
+    sala.jogam = jogam;
+    const cheia = [null, ...amigos].filter((c) => !(c ? c.assiste : sala.assiste) && !jogam.includes(c));
+    const botaoLugar = (c, k) => {
+      const olha = c ? c.assiste : sala.assiste;
+      const rotulo = jogam.includes(c) ? 'Joga' : olha ? 'Assiste' : 'Assiste (não coube)';
+      return `<button class="lugar ${jogam.includes(c) ? 'joga' : ''}" data-lugar="${k}" aria-pressed="${!olha}">${rotulo}</button>`;
+    };
     const resumo = resumoDoJogo(cfg, h);
     sala.enviarLobby(resumo);
     const $ = tela(`
@@ -750,10 +804,10 @@ function telaSala() {
       <section class="cartao">
         <h2>Na sala</h2>
         <ul class="lista-sala">
-          <li>${arte.avatar(sala.nome, sala.foto)}<b>${esc(sala.nome)}</b> <span class="tag">você</span></li>
-          ${amigos.map((c) => `<li>${arte.avatar(c.nome, c.foto)}${esc(c.nome)}</li>`).join('')}
+          <li>${arte.avatar(sala.nome, sala.foto)}<b>${esc(sala.nome)}</b> <span class="tag">você</span>${botaoLugar(null, -1)}</li>
+          ${amigos.map((c, k) => `<li>${arte.avatar(c.nome, c.foto)}<span class="nome">${esc(c.nome)}</span>${botaoLugar(c, k)}</li>`).join('')}
         </ul>
-        ${amigos.length ? '' : '<p class="dica">Esperando amigos entrarem…</p>'}
+        <p class="dica">${!amigos.length ? 'Esperando amigos entrarem…' : cheia.length ? `Na mesa cabem ${jogam.length}. Toque em "Joga" para alguém dar o lugar, ou mude o formato.` : 'Toque em "Joga" para alguém só assistir.'}</p>
       </section>
       <section class="cartao">
         <h2>Jogo</h2>
@@ -764,6 +818,16 @@ function telaSala() {
       <p class="erro">${esc(problema || '')}</p>
       <button class="botao principal grande" id="comecar" ${problema ? 'disabled' : ''}>Começar</button>
       <button class="botao" id="fechar">Fechar sala</button>`);
+    raiz.querySelectorAll('[data-lugar]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const c = Number(b.dataset.lugar) < 0 ? null : amigos[Number(b.dataset.lugar)];
+        if (c) {
+          c.assiste = !c.assiste;
+          sala.escolhas.set(c.chave, c.assiste);
+        } else sala.assiste = !sala.assiste;
+        desenhar();
+      })
+    );
     $('#copiar').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(link);
@@ -795,19 +859,21 @@ function telaSala() {
 // --- Convidado ----------------------------------------------------------------
 let jogoConvidado = null; // { ui, espelho, agente, abortos }
 
-function telaEspera({ pessoas = [], resumo = '', ranking = null }) {
+function telaEspera({ pessoas = [], resumo = '', ranking = null, assiste = false }) {
   jogoConvidado = null;
   const lista = Array.isArray(pessoas) ? pessoas : [];
   const $ = tela(`
     <div class="logo"><h1>Sala</h1></div>
     <section class="cartao">
       <h2>Na sala</h2>
-      <ul class="lista-sala">${lista.map((p, i) => `<li>${arte.avatar(p.nome, p.foto)}${esc(p.nome)}${i === 0 ? ' <span class="tag">criou a sala</span>' : ''}</li>`).join('') || '<li>Conectando…</li>'}</ul>
+      <ul class="lista-sala">${lista.map((p, i) => `<li>${arte.avatar(p.nome, p.foto)}${esc(p.nome)}${i === 0 ? ' <span class="tag">criou a sala</span>' : ''}<span class="lugar ${p.joga === false ? '' : 'joga'}">${p.joga === false ? 'Assiste' : 'Joga'}</span></li>`).join('') || '<li>Conectando…</li>'}</ul>
       ${resumo ? `<p class="resumo-jogo">${esc(resumo)}</p>` : ''}
       <p class="dica">Esperando o anfitrião começar…</p>
     </section>
     ${ranking ? `<details class="cartao"><summary>Ranking do grupo</summary>${htmlRanking(ranking)}</details>` : ''}
+    ${lista.length ? `<button class="botao" id="trocar">${assiste ? 'Quero jogar' : 'Prefiro só assistir'}</button>` : ''}
     <button class="botao" id="sair">Sair da sala</button>`);
+  $('#trocar')?.addEventListener('click', () => convidado && convidado.enviar({ t: 'assistir', v: !assiste }));
   $('#sair').addEventListener('click', sairDaSala);
 }
 
@@ -861,6 +927,28 @@ async function reconectar(velho) {
   else telaOnline(velho.codigo, 'Não consegui voltar para a sala.');
 }
 
+// A plateia mostra os eventos em fila. Se atrasar, acelera até alcançar a mesa.
+function assistir(j, passo) {
+  j.espera++;
+  j.fila = j.fila.then(async () => {
+    j.espera--;
+    const atrasada = j.espera > 3;
+    j.ui.escala = atrasada ? 0 : j.escala;
+    j.ui.escalaAnim = atrasada ? 0.08 : Math.max(0.6, j.escala);
+    if (jogoConvidado === j) await passo();
+  });
+  return j.fila;
+}
+
+async function mostrarEvento(j, msg) {
+  j.espelho.atualizar(msg.s);
+  try {
+    await j.ui.onEvento(msg.e, j.espelho);
+  } catch {
+    /* a tela pode ter sido fechada */
+  }
+}
+
 function ligarConvidado(c) {
   let ultimoLobby = {};
   c.aoCair = () => {
@@ -908,6 +996,7 @@ function ligarConvidado(c) {
       case 'evento': {
         const j = jogoConvidado;
         if (!j) return c.enviar({ t: 'ack', n: msg.n });
+        if (j.fila) return assistir(j, () => mostrarEvento(j, msg));
         j.espelho.atualizar(msg.s);
         try {
           await j.ui.onEvento(msg.e, j.espelho);
@@ -943,6 +1032,11 @@ function ligarConvidado(c) {
         if (!j) return;
         j.espelho.atualizar(msg.s);
         if (msg.torneio) return; // o placar do torneio vem em seguida
+        if (j.fila) {
+          await assistir(j, () => {});
+          if (jogoConvidado !== j) return;
+          j.espelho.atualizar(msg.s);
+        }
         const escolha = await j.ui.mostrarFim({ partida: j.espelho, vencedores: msg.vencedores, stats: null });
         if (convidado !== c) return;
         if (escolha === 'menu') {
@@ -967,11 +1061,11 @@ function iniciarComoConvidado(c, msg) {
   idPartida++;
   const def = JOGOS[msg.jogo];
   const ui = new def.UI(raiz);
-  prepararMesa(ui, { online: true, tempo: msg.tempo, fotos: msg.fotos });
+  prepararMesa(ui, { online: true, tempo: msg.tempo, fotos: msg.fotos, espectador: !!msg.plateia });
   const espelho = new PartidaEspelho(msg.assento);
   espelho.atualizar(msg.s);
   const agente = ui.criarAgenteHumano(msg.assento);
-  jogoConvidado = { ui, espelho, agente, abortos: new Map() };
+  jogoConvidado = { ui, espelho, agente, abortos: new Map(), escala: msg.escala, espera: 0, fila: msg.plateia ? Promise.resolve() : null };
   ui.iniciarMesa(espelho, {
     humanos: [msg.assento],
     niveis: msg.niveis,

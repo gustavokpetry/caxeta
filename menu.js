@@ -2,12 +2,22 @@
 import { NOMES_NIVEL } from './bots.js';
 import { esc, mostrarRegras, desativarMesas } from './comum.js';
 import { naipe } from './arte.js';
+import { opcoesLeilao } from './leilao.js';
+import { MODOS, REGRAS_LIVRES, opcoesValidas } from './ultima.js';
 
-export const NOMES_JOGO = { truco: 'Truco', cacheta: 'Cacheta', copas: 'Copas', canastra: 'Canastra', domino: 'Dominó', vinteum: '21' };
-const SELO = { truco: 'P', cacheta: 'X', copas: 'C', canastra: 'O', domino: 'D', vinteum: 'F' };
-const GENTE = { truco: '2 ou 4', cacheta: '2 a 6', copas: '4', canastra: '2 ou 4', domino: '2 a 4', vinteum: '2 a 6' };
+export const NOMES_JOGO = { truco: 'Truco', cacheta: 'Cacheta', copas: 'Copas', canastra: 'Canastra', domino: 'Dominó', vinteum: '21', ultima: 'Última!', leilao: 'Leilão' };
+const SELO = { truco: 'P', cacheta: 'X', copas: 'C', canastra: 'O', domino: 'D', vinteum: 'F', ultima: 'U', leilao: 'M' };
+const GENTE = { truco: '2 ou 4', cacheta: '2 a 6', copas: '4', canastra: '2 ou 4', domino: '2 a 4', vinteum: '2 a 6', ultima: '2 a 6', leilao: '3 a 6' };
 // Jogos em que a pessoa escolhe quantos bots entram (até 6 na mesa).
-const MESA_LIVRE = ['cacheta', 'vinteum'];
+const MESA_LIVRE = ['cacheta', 'vinteum', 'ultima', 'leilao'];
+const minimoDe = (jogo) => (jogo === 'leilao' ? 3 : 2);
+const REGRAS_CASA = {
+  acumula: ['Acumular o +', 'Responda um + com outro e passe a soma adiante'],
+  sete: ['7 troca, 0 gira', 'O 7 troca de mão com alguém; o 0 gira todas'],
+  corte: ['Cortar', 'Quem tem uma carta igual joga fora da vez'],
+  ateServir: ['Comprar até servir', 'Em vez de comprar só uma'],
+};
+export const emDuplas = (cfg) => cfg.jogo === 'ultima' && !!cfg.ultima.duplas;
 // Jogos com número fixo de lugares: onde fica guardado o formato.
 export const FORMATO = { canastra: 'canastraModo', truco: 'trucoModo', domino: 'dominoModo' };
 const FORMATOS = [[2, '1 contra 1'], [4, 'Duplas']];
@@ -58,13 +68,47 @@ export function mostrarInicio(raiz, { sala = null, aoEscolher, aoTorneio, aoOnli
 // Quantos jogadores no total, conforme o jogo e as opções.
 // h = quantas pessoas (no online, quem está na sala).
 export function botsDaPartida(cfg, h = cfg.humanos.length) {
-  if (MESA_LIVRE.includes(cfg.jogo)) return Math.max(h === 1 ? 1 : 0, Math.min(6 - h, cfg.nBots));
+  if (emDuplas(cfg)) return Math.max(0, 4 - h);
+  if (MESA_LIVRE.includes(cfg.jogo)) return Math.max(0, minimoDe(cfg.jogo) - h, Math.min(6 - h, cfg.nBots));
   const total = FORMATO[cfg.jogo] ? cfg[FORMATO[cfg.jogo]] : 4;
   return Math.max(0, total - h);
 }
 
+// Quantas pessoas cabem na mesa.
+export function maxNaMesa(cfg) {
+  if (FORMATO[cfg.jogo]) return cfg[FORMATO[cfg.jogo]];
+  return MESA_LIVRE.includes(cfg.jogo) && !emDuplas(cfg) ? 6 : 4;
+}
+
 export function totalDeJogadores(cfg, h = cfg.humanos.length) {
   return h + botsDaPartida(cfg, h);
+}
+
+function opcoesDoLeilao(l, seg) {
+  const o = opcoesLeilao(l);
+  const caixa = (id, nome, texto) => `<label class="regra"><input type="checkbox" data-regra="${id}" ${o[id] ? 'checked' : ''}><span><b>${nome}</b><small>${texto}</small></span></label>`;
+  return `<h2>Receita Federal</h2>
+    ${seg('leilao-receita', [['publica', 'Quem tocar primeiro'], ['secreta', 'Decisão secreta']], o.receita)}
+    ${seg('leilao-efeito', [['carta', 'Anula ou prorroga'], ['anular', 'Sempre anula']], o.efeito)}
+    <h2>Quem inicia a rodada</h2>
+    ${seg('leilao-inicia', [['proximo', 'O próximo da mesa'], ['vencedor', 'Quem ganhou']], o.inicia)}
+    <h2>Chupacabra</h2>
+    <div class="regras-casa">${caixa('chupaZero', 'Não tira pontos', 'Vale 0 em vez de −5')}${caixa('chupaDevora', 'Devora outro Chupacabra', 'Em vez de só animais comuns')}</div>`;
+}
+
+function opcoesUltima(u) {
+  const o = opcoesValidas(u);
+  const livres = REGRAS_LIVRES[o.modo];
+  const fixas = o.modo === 'semdo' ? '<p class="dica">No Sem dó, acumular, 7 e 0 e comprar até servir já valem sempre.</p>' : '';
+  const regra = (id, [nome, texto]) => `<label class="regra"><input type="checkbox" data-regra="${id}" ${u[id] ? 'checked' : ''}><span><b>${nome}</b><small>${texto}</small></span></label>`;
+  return `<h2>Variação</h2>
+    <div class="variacoes">${Object.entries(MODOS)
+      .map(([id, m]) => `<button data-modo="${id}" class="${o.modo === id ? 'ativo' : ''}" aria-pressed="${o.modo === id}"><b>${m.nome}</b><small>${m.texto}</small></button>`)
+      .join('')}</div>
+    <h2>Regras da casa</h2>
+    <div class="regras-casa">${livres.map((id) => regra(id, REGRAS_CASA[id])).join('')}${regra('duplas', ['Duplas', 'Quatro na mesa, parceiros de frente'])}</div>${fixas}
+    <h2>Ganha quem fizer</h2>
+    <div class="segmentos" data-grupo="vitorias">${[1, 2, 3].map((n) => `<button data-v="${n}" class="${o.vitorias === n ? 'ativo' : ''}">${n === 1 ? '1 rodada' : `${n} vitórias`}</button>`).join('')}</div>`;
 }
 
 export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJogar, sala = null, aoOnline, aoVoltarSala, aoVoltar }) {
@@ -87,7 +131,7 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
     if (cfg.humanos.length > maxHumanos()) cfg.humanos = cfg.humanos.slice(0, maxHumanos());
     if (MESA_LIVRE.includes(cfg.jogo) && !sala) {
       const h = cfg.humanos.length;
-      cfg.nBots = Math.max(h === 1 ? 1 : 0, Math.min(6 - h, cfg.nBots));
+      cfg.nBots = Math.max(0, minimoDe(cfg.jogo) - h, Math.min(6 - h, cfg.nBots));
     }
     if (cfg.humanos.length === 1 && cfg.humanos[0] === 'Jogador 1') cfg.humanos[0] = 'Você';
   };
@@ -95,16 +139,16 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
   const desenhar = () => {
     ajustar();
     const h = cfg.humanos.length;
-    const hEfetivo = sala ? 1 + sala.amigos : h;
+    const hEfetivo = sala ? Math.max(1, sala.jogam) : h;
     const nBots = botsDaPartida(cfg, hEfetivo);
     const nomes = cfg.humanos
       .map((n, i) => `<input class="campo" data-humano="${i}" maxlength="12" value="${esc(n)}" placeholder="Jogador ${i + 1}">`)
       .join('');
     let botsHtml;
-    if (MESA_LIVRE.includes(cfg.jogo)) {
+    if (MESA_LIVRE.includes(cfg.jogo) && !emDuplas(cfg)) {
       const ops = [];
-      for (let n = hEfetivo === 1 ? 1 : 0; n <= 6 - hEfetivo; n++) ops.push([n, n]);
-      botsHtml = seg('nBots', ops, cfg.nBots);
+      for (let n = Math.max(0, minimoDe(cfg.jogo) - hEfetivo); n <= 6 - hEfetivo; n++) ops.push([n, n]);
+      botsHtml = seg('nBots', ops, nBots);
     } else {
       botsHtml = `<div class="info-bots">${nBots ? nBots : 'Nenhum'}</div>`;
     }
@@ -122,6 +166,7 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
       <div class="menu-conteudo">
         <header class="cabeca"><button class="icone" id="voltar" aria-label="Voltar ao cardápio">‹</button><h1>${NOMES_JOGO[cfg.jogo]}</h1><button class="icone" id="regras" aria-label="Regras">?</button></header>
         <section class="cartao">
+          ${cfg.jogo === 'ultima' ? opcoesUltima(cfg.ultima) : ''}${cfg.jogo === 'leilao' ? opcoesDoLeilao(cfg.leilao, seg) : ''}
           ${formato ? `<h2>Formato</h2>${seg('formato', cfg.jogo === 'domino' ? FORMATOS_DOMINO : FORMATOS, cfg[formato])}` : ''}
           ${
             sala
@@ -130,7 +175,7 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
           ${seg('humanos', pessoas, h)}
           ${h > 1 ? `<div class="nomes">${nomes}</div>` : ''}`
           }
-          ${formato && cfg[formato] === 4 && hEfetivo === 2 ? seg('juntos', [['sim', 'Na mesma dupla'], ['nao', 'Uma contra a outra']], cfg.juntos ? 'sim' : 'nao') : ''}
+          ${((formato && cfg[formato] === 4) || emDuplas(cfg)) && hEfetivo === 2 ? seg('juntos', [['sim', 'Na mesma dupla'], ['nao', 'Uma contra a outra']], cfg.juntos ? 'sim' : 'nao') : ''}
           <h2>Bots</h2>
           ${botsHtml}
           ${nBots > 1 ? `<label class="linha-check"><input type="checkbox" id="mesmo" ${cfg.mesmoNivel ? 'checked' : ''}> Mesmo nível para todos</label>` : ''}
@@ -168,6 +213,18 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
       <div id="camada"></div>
     </div>`;
 
+    raiz.querySelectorAll('[data-modo]').forEach((b) =>
+      b.addEventListener('click', () => {
+        cfg.ultima.modo = b.dataset.modo;
+        desenhar();
+      })
+    );
+    raiz.querySelectorAll('[data-regra]').forEach((b) =>
+      b.addEventListener('change', () => {
+        cfg[cfg.jogo][b.dataset.regra] = b.checked;
+        desenhar();
+      })
+    );
     raiz.querySelectorAll('.segmentos').forEach((el) => {
       el.addEventListener('click', (ev) => {
         const b = ev.target.closest('button');
@@ -179,6 +236,8 @@ export function mostrarMenu(raiz, { config, statsDe, nomesBots, regrasDe, aoJoga
         else if (g === 'coringas') cfg.coringas = v === 'sim';
         else if (g === 'juntos') cfg.juntos = v === 'sim';
         else if (g === 'formato') cfg[formato] = Number(v);
+        else if (g.startsWith('leilao-')) cfg.leilao[g.slice(7)] = v;
+        else if (g === 'vitorias') cfg.ultima.vitorias = Number(v);
         else if (g === 'nBots') cfg.nBots = Number(v);
         else if (g === 'nivelTodos') cfg.nivelTodos = Number(v);
         else if (g.startsWith('nivel-')) cfg.niveis[Number(g.slice(6))] = Number(v);
